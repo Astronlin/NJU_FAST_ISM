@@ -1,5 +1,5 @@
 <p>
-  <img src="docs/branding/fish-logo-stand-v2.png" alt="FISH — FAST Interstellar HI" width="520">
+  <img src="docs/branding/fish-logo-stand-v3.png" alt="FISH — FAST Interstellar HI" width="520">
 </p>
 
 # FISH
