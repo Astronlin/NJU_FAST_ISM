@@ -21,6 +21,7 @@ class UsabilityMixin:
         guide=QtWidgets.QWidget();row=QtWidgets.QHBoxLayout(guide);row.setContentsMargins(0,0,0,0)
         self.guide_label=QtWidgets.QLabel();self.guide_label.setWordWrap(True);row.addWidget(self.guide_label,1)
         self.step_next=QtWidgets.QPushButton('Next step →');self.step_next.clicked.connect(self.next_step);row.addWidget(self.step_next)
+        self.gpu_checkbox=QtWidgets.QCheckBox('GPU (CUDA)');self.gpu_checkbox.setChecked(False);self.gpu_checkbox.setToolTip('Opt-in CUDA on the data host. Default off. Requires CUDA PyTorch; GPU batch stages use one worker per device.');self.gpu_checkbox.toggled.connect(self.update_draft_status);row.addWidget(self.gpu_checkbox)
         self.commands_button=QtWidgets.QPushButton('Run commands…');self.commands_button.clicked.connect(self.show_run_commands);row.addWidget(self.commands_button)
         toolbar_layout.addWidget(guide)
         details=QtWidgets.QHBoxLayout();toolbar_layout.addLayout(details)
@@ -66,14 +67,14 @@ class UsabilityMixin:
         extra=normalize_windows(extra)
         if self.vmin.value()>=self.vmax.value():raise ValueError('Output velocity: the lower limit must be smaller than the upper limit.')
         p={k:w.value() for k,w in self.controls.items()}
-        p.update(baseline_components=self.read_components(),baseline_exclusions_kms=extra,spectral_mode=self.mode.currentText(),n_g=self.ng.value(),velocity_range_kms=[self.vmin.value(),self.vmax.value()])
+        p.update(gpu=self.gpu_checkbox.isChecked(),baseline_components=self.read_components(),baseline_exclusions_kms=extra,spectral_mode=self.mode.currentText(),n_g=self.ng.value(),velocity_range_kms=[self.vmin.value(),self.vmax.value()])
         return p
 
     def update_draft_status(self,*args):
         if not hasattr(self,'draft_label') or self.syncing_controls:return
         if self.state is None:self.draft_label.setText('');self.reset_draft_button.setEnabled(False);return
         try:
-            p=self.draft_parameters();self.draft_dirty=any(p[k]!=self.state['params'].get(k) for k in p)
+            p=self.draft_parameters();self.draft_dirty=any(p[k]!=self.state['params'].get(k,False if k=='gpu' else None) for k in p)
             text='Unapplied edits · Update preview' if self.draft_dirty else 'Settings applied'
         except (ValueError,TypeError,KeyError) as exc:self.draft_dirty=True;text='Check settings';self.draft_label.setToolTip(str(exc))
         else:self.draft_label.setToolTip('Edits are kept until you update the preview or reset them.')
@@ -84,6 +85,7 @@ class UsabilityMixin:
     def sync_parameter_controls(self,params):
         self.syncing_controls=True
         try:
+            self.gpu_checkbox.setChecked(params.get('gpu',False))
             for k,w in self.controls.items():w.setValue(params[k])
             self.populate_components(params.get('baseline_components',[]))
             self.exclusions.setText(json.dumps(params.get('baseline_exclusions_kms',[])))

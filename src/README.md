@@ -248,3 +248,20 @@ the Qt command dialog/terminal guide, and labels cube status omitted. Older
 without these optional flags retain the full workflow. The scheduler detects
 macOS available pages using vm_stat because SC_AVPHYS_PAGES is unavailable there;
 non-Linux job ownership uses ps command/recipe identity, not PID existence alone.
+
+## CUDA backend development
+
+`fastfish/acceleration/runtime.py` owns lazy PyTorch initialization, same-user
+device locking, allocator limits and gridding block admission. `numerics.py`
+implements float64 batched gain fits and ordered component fitting/reconstruction.
+`gridding.py` implements the circular Gaussian CUDA accumulator. CPU branches
+remain in their existing modules and must work without importing torch.
+
+The public switch is boolean `gpu`, default false, in shell/session parameters
+and the Qt draft controls. `processing/stages.py` fingerprints it and passes
+merged session/config settings to workers. Preview cache keys include it.
+The scheduler caps CUDA numerical stages at one worker, preserving host-memory
+admission. Keep the nonlinear period optimizer, masks, robust iteration counts,
+local application windows, kernel and output conventions consistent with CPU.
+Do not turn off independent CPU direct gridding validation when changing CUDA
+code. See ../GPU.md for the test evidence and hardware limitations.

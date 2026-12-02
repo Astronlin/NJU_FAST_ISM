@@ -60,6 +60,9 @@ def evaluate_record(record,f,scales,rest,rows=slice(None)):
 
 
 def reconstruct_components(pol,f,scales,cfg,records,rows=slice(None),return_components=False):
+    if cfg.get('gpu',False):
+        from fastfish.acceleration.numerics import reconstruct
+        return reconstruct(pol,f,scales,cfg,records,rows,return_components)
     residual=np.array(pol,dtype=float,copy=True);models=[]
     for record in records:
         model=evaluate_record(record,f,scales,cfg['rest_freq_ghz'],rows);residual-=model
@@ -75,6 +78,9 @@ def fit_components(pol,f,scales,intervals,cfg):
     Nonlinear periods are shared only within a short chunk/polarization;
     every timestamp and AA/BB has separate linear coefficients.
     """
+    if cfg.get('gpu',False):
+        from fastfish.acceleration.numerics import fit_components as cuda_fit
+        return cuda_fit(pol,f,scales,intervals,cfg)
     from fastfish.rfi.detection import frequency_mask
     from fastfish.baseline.sinusoid import fit_broad_sinusoid
     specs=normalize_components(cfg.get('baseline_components',default_components(cfg))) if cfg.get('baseline',True) else []

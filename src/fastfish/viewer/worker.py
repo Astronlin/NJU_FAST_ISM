@@ -65,6 +65,9 @@ def serve(path):
                 if req.get('updates') and req['op']!='catalog':
                     updates=req['updates'];patch={}
                     if 'params' in updates:patch['params']=validate_params(ds.cfg,dict(s['params'],**updates['params']))
+                    if patch.get('params',{}).get('gpu',False):
+                        from fastfish.acceleration.runtime import info
+                        info(dict(ds.cfg,**patch['params']))
                     if 'index' in updates:
                         index=int(updates['index'])
                         if not 0<=index<len(ds.ra):raise ValueError('Spectrum outside selection')

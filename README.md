@@ -101,3 +101,11 @@ resampling with `run_workflow.py`; only spatial gridding is omitted. Its actual
 Qt viewer can be opened with the generated session, or prepared first using
 `prepare_viewer.py`. See the example README for exact run/wait commands, plots,
 parameter exercises and saved-table reading instructions.
+
+## Optional GPU processing
+
+GPU calculations are experimental and **off by default**. In FISH use
+`set gpu true` (or the Qt **GPU (CUDA)** checkbox, then Update preview);
+`set gpu false` returns to CPU. See [GPU.md](GPU.md) for CUDA requirements,
+which operations are accelerated, memory limits, independent validation,
+and measured numerical/timing limitations. No existing observation was rerun.

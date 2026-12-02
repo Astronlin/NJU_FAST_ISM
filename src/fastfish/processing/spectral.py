@@ -97,7 +97,7 @@ def gaussian_to_fwhm(data, n_g, native_fwhm_chan=1., axis=1, min_coverage=1.):
     return np.divide(total, support, out=np.full_like(total, np.nan), where=support >= min_coverage-1e-9)
 
 
-def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), degree=3, clip_sigma=4., return_coefficients=False, evaluate=True):
+def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), degree=3, clip_sigma=4., return_coefficients=False, evaluate=True, gpu_cfg=None):
     """Fit positive, smooth counts/K gains independently per time and auto-pol.
 
     Science power is averaged onto fully covered PSR channels. PSR channels
@@ -129,6 +129,16 @@ def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), deg
     for pol in range(min(2, spec_data.shape[2], tpsr.shape[1])):
         reference = tpsr[:, pol, :]
         ratio = np.divide(coarse[:, :, pol], reference, out=np.full_like(reference, np.nan, dtype=float), where=reference > 0)
+        if gpu_cfg and gpu_cfg.get('gpu',False):
+            from fastfish.acceleration.numerics import log_gain
+            fitted,count=log_gain(ratio,coverage[:,:,pol],allowed,x,degree,clip_sigma,gpu_cfg)
+            rejected+=count
+            if return_coefficients:coefficients[:,pol]=fitted
+            if evaluate:
+                # Native application uses the CUDA reconstruction in calibrate().
+                supported=(spec_freq>=all_edges[0])&(spec_freq<=all_edges[-1])
+                result[:,supported,pol]=np.exp(np.polynomial.polynomial.polyval(q[supported],fitted.T)).T
+            continue
         for row in range(len(spec_data)):
             good = allowed & np.isfinite(ratio[row]) & (ratio[row] > 0) & (coverage[row, :, pol] >= 1-1e-9)
             initial = int(good.sum())

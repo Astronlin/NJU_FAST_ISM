@@ -15,10 +15,13 @@ class Parser(argparse.ArgumentParser):
     def error(self,message):raise ValueError(message)
 
 def defaults(cfg):
-    return dict(baseline_components=default_components(cfg),n_t_cal=cfg.get('n_t_cal',10),n_t_apply=cfg.get('n_t_apply',cfg.get('n_t',10)),baseline=cfg.get('baseline',True),protect_kms=cfg['protect_kms'],local_fit_kms=cfg['local_fit_kms'],baseline_exclusions_kms=cfg.get('baseline_exclusions_kms',[]),spectral_mode=cfg['spectral_mode'],n_b=cfg['n_b'],n_g=cfg['n_g'],native_fwhm_chan=cfg['native_fwhm_chan'],velocity_range_kms=cfg['velocity_range_kms'])
+    return dict(gpu=cfg.get('gpu',False),baseline_components=default_components(cfg),n_t_cal=cfg.get('n_t_cal',10),n_t_apply=cfg.get('n_t_apply',cfg.get('n_t',10)),baseline=cfg.get('baseline',True),protect_kms=cfg['protect_kms'],local_fit_kms=cfg['local_fit_kms'],baseline_exclusions_kms=cfg.get('baseline_exclusions_kms',[]),spectral_mode=cfg['spectral_mode'],n_b=cfg['n_b'],n_g=cfg['n_g'],native_fwhm_chan=cfg['native_fwhm_chan'],velocity_range_kms=cfg['velocity_range_kms'])
 
 def validate_params(cfg,params):
-    p=dict(params);p['baseline_components']=normalize_components(p.get('baseline_components',default_components(dict(cfg,**p))));p['n_t_cal']=smoothing_rows(p['n_t_cal']);p['n_t_apply']=smoothing_rows(p['n_t_apply'])
+    p=dict(params);p.setdefault('gpu',cfg.get('gpu',False))
+    from fastfish.acceleration.runtime import options
+    options(dict(cfg,**p))
+    p['baseline_components']=normalize_components(p.get('baseline_components',default_components(dict(cfg,**p))));p['n_t_cal']=smoothing_rows(p['n_t_cal']);p['n_t_apply']=smoothing_rows(p['n_t_apply'])
     limit=cfg.get('reference_context_max_rows')
     if limit is not None and max(p['n_t_cal'],p['n_t_apply'])>int(limit):
         raise ValueError('This extracted reference supports smoothing windows up to %d timestamps; obtain more CAL context for larger windows'%int(limit))
@@ -43,6 +46,20 @@ def owned_process(pid,module,identity):
             return module in text and str(identity) in text
     except (OSError,ValueError,TypeError,subprocess.SubprocessError):pass
     return False
+
+def stage_complete(root,folder,require_current_status=False):
+    """A pre-validation cube summary is not a successful stage checkpoint."""
+    root,folder=Path(root),Path(folder)
+    if not (folder/'summary.json').is_file():return False
+    status=json.loads((root/'status.json').read_text()) if (root/'status.json').is_file() else {}
+    current=status.get('output')==str(folder)
+    if current and status.get('state')!='complete':return False
+    if require_current_status and not current:return False
+    recipe=json.loads((folder/'recipe.json').read_text()) if (folder/'recipe.json').is_file() else {}
+    if recipe.get('validate',False):
+        path=folder/'validation.json'
+        if not path.is_file() or json.loads(path.read_text()).get('passed') is not True:return False
+    return True
 
 class FishShell(cmd.Cmd):
     prompt='fish> '
@@ -70,6 +87,9 @@ class FishShell(cmd.Cmd):
         return self.ds[1]
     def _set(self,updates):
         state=self._state();params=validate_params(self._cfg(),dict(state['params'],**updates))
+        if params.get('gpu',False):
+            from fastfish.acceleration.runtime import info
+            info(dict(self._cfg(),**params))
         write_session(self.path,dict(params=params),state['revision']);print('Settings:',json.dumps(updates))
     def do_catalog(self,arg):
         """catalog [JSON_PATH|packaged] [--profile NAME]: inspect or load an RFI search-prior catalogue; no automatic masking."""
@@ -294,6 +314,9 @@ class FishShell(cmd.Cmd):
         s=self._state();d=self._data();params=validate_params(d.cfg,s['params']);root=Path(s['root'])
         if d.cfg.get('preview_only'):raise ValueError('This compact teaching session supports previews only. Use a full observation project for batch reduction.')
         if stage=='cube' and d.cfg.get('omit_gridding'):raise ValueError('This spectral-workflow example ends at the table stage; use a spatially extended observation for gridding.')
+        if params.get('gpu',False):
+            from fastfish.acceleration.runtime import info
+            print('GPU:',json.dumps(info(dict(d.cfg,**params))))
         dependency={'calibration':'reference','baseline':'calibration','resample':'baseline','cube':'resample'}.get(stage)
         if dependency and not (stage_path(root,dependency,d,params)/'summary.json').is_file():raise ValueError('Complete '+{'reference':'tsyscal','calibration':'applycal','baseline':'baseline','resample':'table'}[dependency]+' run first with these settings')
         with (root/'.launch.lock').open('a+') as lock:
@@ -315,7 +338,7 @@ class FishShell(cmd.Cmd):
         for stage in ('reference','calibration','baseline','resample','cube'):
             if stage=='cube' and d.cfg.get('omit_gridding'):
                 print('cube omitted: this example ends at the spectral table');continue
-            p=stage_path(root,stage,d,s['params']);print(stage, 'complete' if (p/'summary.json').is_file() else 'pending',p)
+            p=stage_path(root,stage,d,s['params']);print(stage, 'complete' if stage_complete(root,p) else 'pending or failed',p)
         job=root/'active_job.json'
         if job.is_file():
             record=json.loads(job.read_text());print('Job:',record['stage'],'running' if owned_process(record['pid'],'fastfish.native_stages',root/'jobs') else 'not running','log:',record['log'])
@@ -330,9 +353,9 @@ class FishShell(cmd.Cmd):
             if deadline and time.monotonic()>deadline:print('Still running');return
             try:time.sleep(.25)
             except KeyboardInterrupt:print('Job continues; use stop to terminate it.');return
-        self._finish_table();recipe=json.loads(Path(job['recipe']).read_text());p=stage_path(root,job['stage'],self._data(),recipe['params'])
-        if (p/'summary.json').is_file():print('Complete:',job['stage'],p)
-        else:raise RuntimeError('Stage stopped or failed. Inspect '+job['log'])
+        recipe=json.loads(Path(job['recipe']).read_text());p=stage_path(root,job['stage'],self._data(),recipe['params'])
+        if not stage_complete(root,p,require_current_status=True):raise RuntimeError('Stage stopped, failed, or did not pass validation. Inspect '+job['log'])
+        self._finish_table();print('Complete:',job['stage'],p)
     def do_stop(self,arg):
         """stop: terminate only the identified active science job in this run directory."""
         s=self._state();p=Path(s['root'])/'active_job.json'

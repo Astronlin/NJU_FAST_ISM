@@ -24,7 +24,7 @@ _WORKER=None
 
 
 def fingerprint(stage,ds,params):
-    record=dict(input=ds.input_signature,source=source_hash(),catalog=ds.catalog_sha256,stage=stage,n_t_apply=params.get('n_t_apply',10),n_t_cal=params.get('n_t_cal',10))
+    record=dict(input=ds.input_signature,source=source_hash(),catalog=ds.catalog_sha256,stage=stage,gpu=bool(params.get('gpu',ds.cfg.get('gpu',False))),n_t_apply=params.get('n_t_apply',10),n_t_cal=params.get('n_t_cal',10))
     if stage in ('baseline','resample','cube'):
         record['baseline']={k:params[k] for k in ('baseline','protect_kms','local_fit_kms')}
         record['baseline']['baseline_exclusions_kms']=params.get('baseline_exclusions_kms',[])
@@ -96,14 +96,14 @@ def run_group(key):
                         coefficients.append(result['coefficients']);edges=result['reference_edges_ghz']
                         chunk_records.append(dict(start=a,stop=b,intervals=result['intervals'],tracks=result['tracks']))
                     elif stage=='baseline':
-                        pol=reconstruct_calibrated(raw,f,coefficient[sl],edges)
+                        pol=reconstruct_calibrated(raw,f,coefficient[sl],edges,cfg)
                         if cfg.get('baseline_components') is not None:
                             components,report=fit_components(pol,f,fac,masks[chunk]['intervals'],cfg);component_chunks.append(json.dumps(components));reports.append(report);continue
                         fit=fit_polarization_baselines(pol,f,fac,masks[chunk]['intervals'],cfg,sensitivity=True,compact=True)
                         global_co.append(fit['global_coeff']);local_co.append(fit['local_coeff']);alt_co.append(fit['alternative_coeff'])
                         periods.append([fit['report']['polarizations'][p]['period_MHz'] for p in ('AA','BB')]);reports.append(fit['report'])
                     else:
-                        pol=reconstruct_calibrated(raw,f,coefficient[sl],edges)
+                        pol=reconstruct_calibrated(raw,f,coefficient[sl],edges,cfg)
                         if 'component_records_json' in base:
                             components=json.loads(str(base['component_records_json'][chunk]));residual_pol,_=reconstruct_components(pol,f,fac,cfg,components);residual=residual_pol.mean(axis=2);delta_native=np.zeros_like(residual)
                             buffers['sensitivity_missing'][sl]=1.
@@ -151,6 +151,8 @@ def run_batch(recipe_path):
                 grid(cfg,out)
                 dump(root/'status.json',dict(stage=stage,state='running',phase='combination',output=str(out)))
                 result=combine(cfg,out)
+                from fastfish.acceleration.runtime import info
+                result['compute']=info(cfg)
                 if recipe.get('validate',False):
                     dump(root/'status.json',dict(stage=stage,state='running',phase='validation',output=str(out)))
                     result['validation']=validate(cfg,out)
@@ -162,12 +164,13 @@ def run_batch(recipe_path):
                 keys=list(_groups(ds));results=[]
                 def completed(result,number,total):
                     dump(root/'status.json',dict(stage=stage,state='running',completed=number,total=total,output=str(out),scheduler=str(out/'scheduler.json')))
-                results=memory_map(run_group,keys,ds.cfg,stage,
+                results=memory_map(run_group,keys,dict(ds.cfg,**params),stage,
                     worker_estimate(ds.cfg,stage,channels=max(ctx['entry']['channels'] for ctx in ds.files)),
                     initializer=init_worker,initargs=(str(ds.config_path),str(ds.selection_path),params,str(root),stage),
                     status_path=out/'scheduler.json',on_result=completed)
                 results.sort(key=lambda x:(x['scan'],x['beam']))
-                result=dict(stage=stage,scan_beams=len(results),spectra=sum(x['rows'] for x in results),seconds=time.time()-started,fingerprint=fingerprint(stage,ds,params))
+                from fastfish.acceleration.runtime import info
+                result=dict(compute=info(dict(ds.cfg,**params)),stage=stage,scan_beams=len(results),spectra=sum(x['rows'] for x in results),seconds=time.time()-started,fingerprint=fingerprint(stage,ds,params))
                 if stage=='resample':dump(out/'processed.json',results)
                 dump(out/'summary.json',result)
             dump(root/'status.json',dict(stage=stage,state='complete',output=str(out),summary=result))

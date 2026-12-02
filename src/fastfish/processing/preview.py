@@ -25,15 +25,18 @@ def calibrate(raw, f, reference, cf, scales, priors, cfg, compact=False):
     rest=cfg['rest_freq_ghz']
     excluded=[((1-700/C)*rest,(1+700/C)*rest)]+[(a/1000,b/1000) for a,b in intervals]
     gain,details=frequency_gain(raw,f,reference,cf,excluded_ranges=excluded,
-                               degree=cfg['gain_degree'],return_coefficients=True,evaluate=not compact)
+                               degree=cfg['gain_degree'],return_coefficients=True,evaluate=not compact and not cfg.get('gpu',False),gpu_cfg=cfg)
     if compact:
         return dict(coefficients=details['coefficients'],reference_edges_ghz=details['reference_edges_ghz'],intervals=intervals,tracks=tracks)
-    pol=raw/gain
+    pol=reconstruct_calibrated(raw,f,details['coefficients'],details['reference_edges_ghz'],cfg) if cfg.get('gpu',False) else raw/gain
     return dict(pol=pol,average=pol.mean(axis=2),coefficients=details['coefficients'],
                 reference_edges_ghz=details['reference_edges_ghz'],intervals=intervals,tracks=tracks)
 
 
-def reconstruct_calibrated(raw, f, coefficients, reference_edges):
+def reconstruct_calibrated(raw, f, coefficients, reference_edges, cfg=None):
+    if cfg and cfg.get("gpu",False):
+        from fastfish.acceleration.numerics import calibrated
+        return calibrated(raw,f,coefficients,reference_edges,cfg)
     x=(f-(f[0]+f[-1])/2)/((f[-1]-f[0])/2)
     gain=np.exp(np.polynomial.polynomial.polyval(x,coefficients.transpose(2,0,1))).transpose(0,2,1)
     supported=(f>=reference_edges[0])&(f<=reference_edges[1])
@@ -209,7 +212,8 @@ class PreviewDataset:
         return value
 
     def reference(self,file_id,chunk_id,params=None):
-        n_t=smoothing_rows((params or self.cfg).get('n_t_apply',10));n_t_cal=smoothing_rows((params or self.cfg).get('n_t_cal',10))
+        effective=dict(self.cfg,**(params or {}));gpu=bool(effective.get('gpu',False))
+        n_t=smoothing_rows(effective.get('n_t_apply',10));n_t_cal=smoothing_rows(effective.get('n_t_cal',10))
         limit=self.cfg.get('reference_context_max_rows')
         if limit is not None and max(n_t,n_t_cal)>int(limit):
             raise ValueError('Insufficient extracted CAL context: maximum smoothing window is %d timestamps'%int(limit))
@@ -249,20 +253,21 @@ class PreviewDataset:
         return self._cached(('frequency_scales',file_id),compute)
 
     def calibrated(self,file_id,chunk_id,params=None):
-        n_t=smoothing_rows((params or self.cfg).get('n_t_apply',10));n_t_cal=smoothing_rows((params or self.cfg).get('n_t_cal',10))
+        effective=dict(self.cfg,**(params or {}));gpu=bool(effective.get('gpu',False))
+        n_t=smoothing_rows(effective.get('n_t_apply',10));n_t_cal=smoothing_rows(effective.get('n_t_cal',10))
         def compute():
             ctx=self.files[file_id];size=self.cfg['chunk_rows'];sl=slice(chunk_id*size,(chunk_id+1)*size)
             f=self.frequency(file_id);c=ctx['coords'];pack=self.reference(file_id,chunk_id,dict(n_t_apply=n_t,n_t_cal=n_t_cal))
             ref=interp1d(pack['mjd'],pack['smoothed'],axis=0,bounds_error=True)(c['mjd'][sl])
             raw=self.raw(file_id,chunk_id)
             scales=self.scales(file_id)[sl]
-            result=calibrate(raw,f,ref,pack['frequency_ghz'],scales,self.priors[ctx['scan']],self.cfg)
+            result=calibrate(raw,f,ref,pack['frequency_ghz'],scales,self.priors[ctx['scan']],effective)
             result.update(raw_pol=raw,frequency_ghz=f,scales=scales,mjd=c['mjd'][sl])
             return result
-        return self._cached(('calibrated',file_id,chunk_id,n_t,n_t_cal),compute)
+        return self._cached(('calibrated',file_id,chunk_id,n_t,n_t_cal,gpu),compute)
 
     def baseline_key(self,file_id,chunk_id,params):
-        return ('baseline',file_id,chunk_id,smoothing_rows(params.get('n_t_apply',10)),smoothing_rows(params.get('n_t_cal',10)),bool(params['baseline']),float(params['protect_kms']),float(params['local_fit_kms']),tuple(map(tuple,normalize_windows(params.get('baseline_exclusions_kms',[])))),json.dumps(params.get('baseline_components'),sort_keys=True))
+        return ('baseline',bool(params.get('gpu',self.cfg.get('gpu',False))),file_id,chunk_id,smoothing_rows(params.get('n_t_apply',10)),smoothing_rows(params.get('n_t_cal',10)),bool(params['baseline']),float(params['protect_kms']),float(params['local_fit_kms']),tuple(map(tuple,normalize_windows(params.get('baseline_exclusions_kms',[])))),json.dumps(params.get('baseline_components'),sort_keys=True))
 
     def baseline(self,file_id,chunk_id,params,rows=None,cal=None):
         key=self.baseline_key(file_id,chunk_id,params)

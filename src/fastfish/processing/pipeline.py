@@ -61,6 +61,9 @@ def source_hash():
 def configure(path):
     path = Path(path).resolve()
     cfg = read(path)
+    from fastfish.acceleration.runtime import options,info
+    cfg.setdefault('gpu',False);options(cfg)
+    if cfg['gpu']:print('GPU:',info(cfg),flush=True)
     cfg['baseline_exclusions_kms']=normalize_windows(cfg.get('baseline_exclusions_kms',[]))
     cfg['n_t_apply']=smoothing_rows(cfg.get('n_t_apply',cfg.get('n_t',10)))
     cfg.pop('n_t',None)
@@ -339,7 +342,10 @@ def reduce(cfg, root):
     return dict(scan_beams=len(records),spectra=sum(r['rows'] for r in records))
 
 
-def _gridder(header):
+def _gridder(header,cfg=None):
+    if cfg and cfg.get("gpu",False):
+        from fastfish.acceleration.gridding import CudaGrid
+        return CudaGrid(header,cfg)
     import cygrid
     grid=cygrid.WcsGrid(header); sigma=(3/60)/2/np.sqrt(8*np.log(2))
     grid.set_kernel('gauss1d',(sigma,),3*sigma,sigma/2)
@@ -354,19 +360,22 @@ def _grid_fields(cfg):
 def _grid_block(task):
     cfg,root,scan,a,b=task;root=Path(root)
     selection=read(root/'selection.json');records=read(root/'processed.json');h=selection['header']
-    folder=root/'scan_grids'/scan;width=b-a;g=_gridder(h)
-    for record in records:
-        if record['scan']!=scan:continue
-        for product in record['products']:
-            arrays={name:np.load(product[name],mmap_mode='r') for name in _grid_fields(cfg)}
-            with np.load(product['coordinates']) as c:
-                for i in range(0,len(c['ra']),cfg['grid_row_block']):
-                    sl=slice(i,i+cfg['grid_row_block'])
-                    values=np.ascontiguousarray(np.concatenate([arrays[name][sl,a:b] for name in _grid_fields(cfg)],axis=1),dtype='float32')
-                    g.grid(*map_coordinates(c['ra'][sl],c['dec'][sl],cfg.get('coordinate_frame','icrs')),values)
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore',RuntimeWarning);data=g.get_datacube()
-    weights=g.get_weights()
+    folder=root/'scan_grids'/scan;width=b-a;g=_gridder(h,cfg)
+    try:
+        for record in records:
+            if record['scan']!=scan:continue
+            for product in record['products']:
+                arrays={name:np.load(product[name],mmap_mode='r') for name in _grid_fields(cfg)}
+                with np.load(product['coordinates']) as c:
+                    for i in range(0,len(c['ra']),cfg['grid_row_block']):
+                        sl=slice(i,i+cfg['grid_row_block'])
+                        values=np.ascontiguousarray(np.concatenate([arrays[name][sl,a:b] for name in _grid_fields(cfg)],axis=1),dtype='float32')
+                        g.grid(*map_coordinates(c['ra'][sl],c['dec'][sl],cfg.get('coordinate_frame','icrs')),values)
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore',RuntimeWarning);data=g.get_datacube()
+        weights=g.get_weights()
+    finally:
+        if hasattr(g,'close'):g.close()
     if not np.all(weights==weights[0]):raise ValueError('Retained-channel geometric weights unexpectedly differ')
     digest=hashlib.sha256(np.ascontiguousarray(weights[0]).tobytes()).hexdigest()
     if a==0:np.save(str(folder/'weights.npy'),weights[0])
@@ -380,6 +389,9 @@ def grid(cfg, root):
     root=Path(root);selection=read(root/'selection.json');records=read(root/'processed.json');h=selection['header']
     nq=len(selection['output_freq_ghz']);shape=(nq,h['NAXIS2'],h['NAXIS1']);partials=[];tasks=[]
     width=safe_block(cfg,cfg['grid_channel_block'],h['NAXIS1']*h['NAXIS2'],factor=160 if cfg.get('sensitivity_missing_diagnostic',False) else 120)
+    if cfg.get('gpu',False):
+        from fastfish.acceleration.runtime import grid_width
+        width=grid_width(cfg,width,h['NAXIS1']*h['NAXIS2'],len(_grid_fields(cfg)))
     for scan in sorted(set(r['scan'] for r in records)):
         folder=root/'scan_grids'/scan;folder.mkdir(parents=True,exist_ok=True)
         paths={name:str(folder/(name+'.npy')) for name in (*_grid_fields(cfg),'weights')}
@@ -395,7 +407,8 @@ def grid(cfg, root):
         if len(hashes)!=1:raise ValueError('Spectral blocks have different weights')
         print('GRIDDED',part['scan'],flush=True)
     dump(root/'scan_grids.json',partials)
-    return dict(scans=len(partials),shape=list(shape),channel_block=width)
+    from fastfish.acceleration.runtime import info
+    return dict(scans=len(partials),shape=list(shape),channel_block=width,compute=info(cfg))
 
 
 def _header(cfg, selection):
@@ -419,6 +432,7 @@ def _header(cfg, selection):
         for key in ('BASEVMIN','BASEVMAX'):
             if key in h:del h[key]
         h.add_history('Ordered configurable components; fit/subtract only within each component range. See saved recipe.json for exact functions and ranges.')
+    h['GPU']=bool(cfg.get('gpu',False));h['COMPUTE']='TORCH-CUDA-FP64' if cfg.get('gpu',False) else 'NUMPY-CYGRID'
     h['SCITIME']='MIDPOINT'
     h['RAWTIME']=cfg.get('science_timestamp_reference','start').upper()
     h['TIMEOFF']='EXPOSURE/2' if cfg.get('science_timestamp_reference','start')=='start' else 'NONE'

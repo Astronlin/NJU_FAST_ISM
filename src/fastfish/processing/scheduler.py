@@ -109,7 +109,9 @@ def memory_map(function,items,cfg,stage,estimate,initializer=None,initargs=(),st
     maximum=int(cfg.get('max_workers',cfg.get('workers',64)));configured_maximum=maximum
     if not 1<=maximum<=64:raise ValueError('Worker maximum must be in 1..64')
     io_maximum=io_limit(cfg,stage,maximum)
-    maximum=min(maximum,io_maximum,len(items));estimate=max(1,int(estimate))
+    maximum=min(maximum,io_maximum,len(items))
+    if cfg.get('gpu',False) and stage in ('calibration','baseline','resample','reduce','grid'):maximum=min(maximum,1)
+    estimate=max(1,int(estimate))
     initial=memory_state();budget=min(initial['total']*.6,float(cfg.get('memory_budget_gib',initial['total']/GIB))*GIB)
     reserve=max(2*GIB,int(initial['total']*.1));timeout=float(cfg.get('memory_wait_seconds',300))
     if budget<=0 or timeout<=0:raise ValueError('Memory budget and wait timeout must be positive')
