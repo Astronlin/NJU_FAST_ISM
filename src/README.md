@@ -265,3 +265,16 @@ admission. Keep the nonlinear period optimizer, masks, robust iteration counts,
 local application windows, kernel and output conventions consistent with CPU.
 Do not turn off independent CPU direct gridding validation when changing CUDA
 code. See ../GPU.md for the test evidence and hardware limitations.
+
+
+## Raw PSRFITS batch entry
+
+`fastfish/io/extract_cal_batch.py` provides discovery, metadata planning, scan/feed
+association, isolated single-file execution, automatic CAL directories and verified
+resume receipts. `scan_names` uses SCI/telemetry only; `plan` does not need org_cal.
+`extract_crafts_cal.py` still owns the numerical OFF/ON calculation. A dry run
+creates no project directories. No source spectra or original products are changed.
+The wrapper rejects the legacy extractor's unsupported 4k+2 subintegration tail
+rather than altering its grouping silently. Test directory creation from scratch,
+2/4-polarization legacy equality, odd tails, ambiguous names and changed inputs
+with `python -m unittest discover -s tests -p test_cal_extract_batch.py -v`.
