@@ -1,5 +1,7 @@
 # FAST Pulsar+Spectral pipeline
 
+[AI 助手阅读入口 / AI assistant guide](let_agent_read.md)
+
 Source for FAST calibration, pointing, RFI-aware baseline fitting, spectral resampling and imaging.
 
 - `src/fastfish/`: source grouped by function; see [src/README.md](src/README.md).
