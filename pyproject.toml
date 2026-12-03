@@ -27,4 +27,4 @@ fastfish-interactive = "fastfish.viewer.web_app:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-fastfish = ["data/*.fits", "data/*.json"]
+fastfish = ["data/*.fits", "data/*.json", "data/cube_table_compatibility.txt"]

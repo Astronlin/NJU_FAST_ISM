@@ -9,7 +9,7 @@ from fastfish.baseline.windows import normalize_windows
 from fastfish.baseline.components import default_components,normalize_components
 from fastfish.processing.pipeline import dump,source_hash
 from fastfish.processing.preview import PreviewDataset,output_grid
-from fastfish.processing.stages import stage_path
+from fastfish.processing.stages import cube_table_path, stage_path
 
 class Parser(argparse.ArgumentParser):
     def error(self,message):raise ValueError(message)
@@ -279,12 +279,25 @@ class FishShell(cmd.Cmd):
         """table [run]: inspect resampling, or build the disk-backed final spectral table and table_manifest.json for gridding."""
         self._stage('resample',arg)
     def do_xy_map(self,arg):
-        """xy_map run [--validate]: grid and combine the prepared table. xy_map alone reports the current cube location."""
-        words=shlex.split(arg)
+        """xy_map run [--validate] [--cell-arcmin SIZE]: grid the current table; xy_map reports the cube directory."""
+        words = shlex.split(arg)
         if not words:
-            s=self._state();path=stage_path(s['root'],'cube',self._data(),s['params']);print('Cube directory:',path,'(ready)' if (path/'summary.json').is_file() else '(not produced; use xy_map run)');return
-        if words not in (['run'],['run','--validate']):raise ValueError('Usage: xy_map run [--validate]')
-        self._run('cube',validate='--validate' in words)
+            state = self._state()
+            params = dict(state['params'], cube_cell_arcmin=state.get('cube_cell_arcmin'))
+            path = stage_path(state['root'], 'cube', self._data(), params)
+            label = 'complete' if stage_complete(state['root'], path) else 'pending or failed'
+            print('Cube directory:', path, '(' + label + ')')
+            return
+        parser = Parser(prog='xy_map', add_help=False, allow_abbrev=False)
+        parser.add_argument('action', choices=['run'])
+        parser.add_argument('--validate', action='store_true')
+        parser.add_argument('--cell-arcmin', type=float, metavar='SIZE')
+        args = parser.parse_args(words)
+        cell = args.cell_arcmin
+        if cell is not None and (not np.isfinite(cell) or cell <= 0):
+            raise ValueError('--cell-arcmin must be a finite positive size in arcminutes')
+        self._run('cube', validate=args.validate, cube_cell_arcmin=cell)
+
     def _stage(self,stage,arg):
         if arg.strip()=='run':self._run(stage)
         elif not arg.strip():self._view(stage)
@@ -310,7 +323,7 @@ class FishShell(cmd.Cmd):
         url='http://127.0.0.1:{}/?view={}&revision={}'.format(self.port,view,s['revision']);print('Plot:',url)
         print('For an SSH session, forward this same port to your computer. Plot edits sync to this prompt; reopening a plot refreshes terminal edits.')
         if not os.environ.get('SSH_CONNECTION') and (sys.platform=='darwin' or os.environ.get('DISPLAY')):webbrowser.open(url)
-    def _run(self,stage,validate=False):
+    def _run(self,stage,validate=False,cube_cell_arcmin=None):
         s=self._state();d=self._data();params=validate_params(d.cfg,s['params']);root=Path(s['root'])
         if d.cfg.get('preview_only'):raise ValueError('This compact teaching session supports previews only. Use a full observation project for batch reduction.')
         if stage=='cube' and d.cfg.get('omit_gridding'):raise ValueError('This spectral-workflow example ends at the table stage; use a spatially extended observation for gridding.')
@@ -318,12 +331,17 @@ class FishShell(cmd.Cmd):
             from fastfish.acceleration.runtime import info
             print('GPU:',json.dumps(info(dict(d.cfg,**params))))
         dependency={'calibration':'reference','baseline':'calibration','resample':'baseline','cube':'resample'}.get(stage)
-        if dependency and not (stage_path(root,dependency,d,params)/'summary.json').is_file():raise ValueError('Complete '+{'reference':'tsyscal','calibration':'applycal','baseline':'baseline','resample':'table'}[dependency]+' run first with these settings')
+        if stage == 'cube':
+            params['cube_cell_arcmin'] = cube_cell_arcmin
+            cube_table_path(root, d, params)
+        elif dependency and not (stage_path(root,dependency,d,params)/'summary.json').is_file():raise ValueError('Complete '+{'reference':'tsyscal','calibration':'applycal','baseline':'baseline','resample':'table'}[dependency]+' run first with these settings')
         with (root/'.launch.lock').open('a+') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
             job=root/'active_job.json'
             if job.exists() and owned_process(json.loads(job.read_text()).get('pid'),'fastfish.native_stages',root/'jobs'):raise ValueError('A job is already running; use status or wait')
             jobs=root/'jobs';jobs.mkdir(exist_ok=True);key=str(time.time_ns());recipe=jobs/(key+'.json');log=jobs/(key+'.log')
+            if stage == 'cube':
+                write_session(self.path, {'cube_cell_arcmin': cube_cell_arcmin}, s['revision'])
             dump(recipe,dict(config=s['config'],selection=s['selection'],root=str(root),stage=stage,params=params,source_sha256=source_hash(),catalog_sha256=d.catalog_sha256,validate=validate))
             with log.open('ab') as output:p=subprocess.Popen([sys.executable,'-m','fastfish.native_stages','--recipe',str(recipe)],stdout=output,stderr=subprocess.STDOUT,start_new_session=True,env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1'))
             dump(job,dict(pid=p.pid,stage=stage,recipe=str(recipe),log=str(log)))
@@ -338,7 +356,16 @@ class FishShell(cmd.Cmd):
         for stage in ('reference','calibration','baseline','resample','cube'):
             if stage=='cube' and d.cfg.get('omit_gridding'):
                 print('cube omitted: this example ends at the spectral table');continue
-            p=stage_path(root,stage,d,s['params']);print(stage, 'complete' if stage_complete(root,p) else 'pending or failed',p)
+            params = dict(s['params'])
+            if stage == 'cube':
+                params['cube_cell_arcmin'] = s.get('cube_cell_arcmin')
+            p = stage_path(root, stage, d, params)
+            if stage == 'resample':
+                try:
+                    p, _ = cube_table_path(root, d, params)
+                except ValueError:
+                    pass
+            print(stage, 'complete' if stage_complete(root,p) else 'pending or failed',p)
         job=root/'active_job.json'
         if job.is_file():
             record=json.loads(job.read_text());print('Job:',record['stage'],'running' if owned_process(record['pid'],'fastfish.native_stages',root/'jobs') else 'not running','log:',record['log'])

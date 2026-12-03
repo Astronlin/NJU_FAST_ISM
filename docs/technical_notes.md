@@ -136,6 +136,18 @@ historical reference details.
 
 Set `coordinate_frame` to `icrs` (default) or `galactic` in the project configuration. With `header=null`, `go where` derives a TAN footprint from valid pointings in that frame, handles longitude wrapping, and includes the actual Gaussian kernel support before rounding to pixel edges. An explicit header retains user-specified geometry. Gridding and its independent validation transform ICRS pointings consistently; Doppler calculations continue to use ICRS. Internal footprint gaps can remain blank. Choose the frame before preparing a new session.
 
+After a compatible spectral table is complete, `xy_map run --validate --cell-arcmin 0.5`
+builds an automatically sized TAN grid at 0.5 arcmin per pixel in the session's
+coordinate frame. The cube stage fingerprints the requested cell size, saves
+the resulting WCS and records the table source in `table_source.json`.
+Without the option, `xy_map run` uses the prepared header, including explicit
+field boundaries. The 1.5 arcmin FWHM Gaussian stays the same.
+
+The release's `data/cube_table_compatibility.txt` pairs the prior and current source
+hashes tested for table reuse. FISH verifies the complete table fingerprint
+against the same inputs, selection, catalogue and processing settings. Other
+revisions follow the usual source compatibility check.
+
 ## Worker limits and I/O
 
 Worker count is an upper limit. The scheduler admits workers according to available memory, up to the configured ceiling (maximum 64). One pilot task measures peak memory before scaling up. Scheduling uses MemAvailable and visible cgroup headroom, reserves at least 2 GiB or 10% of total RAM, and limits estimated task memory to 60% of total RAM (or configured memory_budget_gib). New tasks pause under pressure; no-admission timeout defaults to 300 s. No idle heavy worker pool is retained. Gridding runs independent scan/channel blocks with one cygrid thread per task, and combination remains serial/block-bounded. This is conservative admission, not a hard memory limit. Scheduler JSON records active workers and estimates. All caches and generated products belong under the data project’s fish_runs directory; source snapshots for a documented comparison may also be stored there.

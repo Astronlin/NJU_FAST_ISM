@@ -15,27 +15,49 @@ from fastfish.processing.preview import (PreviewDataset,calibrate,reconstruct_ca
 from fastfish.calibration.reference import reference_data
 from fastfish.calibration.extracted import read_reference
 from fastfish.io.fits_stream import fixed_table,contiguous_rows
-from fastfish.processing.pipeline import dump,read,source_hash,grid,combine,validate
+from fastfish.processing.pipeline import _auto_header,dump,read,source_hash,grid,combine,validate
 from fastfish.rfi.detection import C
 from fastfish.baseline.components import fit_components,reconstruct_components
 from fastfish.rfi.catalog import load_catalog
+from fastfish._paths import DATA_ROOT
 
 _WORKER=None
 
 
-def fingerprint(stage,ds,params):
-    record=dict(input=ds.input_signature,source=source_hash(),catalog=ds.catalog_sha256,stage=stage,gpu=bool(params.get('gpu',ds.cfg.get('gpu',False))),n_t_apply=params.get('n_t_apply',10),n_t_cal=params.get('n_t_cal',10))
+def fingerprint(stage,ds,params,*,source_sha256=None):
+    record=dict(input=ds.input_signature,source=source_sha256 or source_hash(),catalog=ds.catalog_sha256,stage=stage,gpu=bool(params.get('gpu',ds.cfg.get('gpu',False))),n_t_apply=params.get('n_t_apply',10),n_t_cal=params.get('n_t_cal',10))
     if stage in ('baseline','resample','cube'):
         record['baseline']={k:params[k] for k in ('baseline','protect_kms','local_fit_kms')}
         record['baseline']['baseline_exclusions_kms']=params.get('baseline_exclusions_kms',[])
         record['baseline']['baseline_components']=params.get('baseline_components')
     if stage in ('resample','cube'):
         record['spectral']={k:params[k] for k in ('spectral_mode','n_b','n_g','native_fwhm_chan','velocity_range_kms')}
+    if stage == 'cube' and params.get('cube_cell_arcmin') is not None:
+        record['cube_cell_arcmin'] = params['cube_cell_arcmin']
     return hashlib.sha256(json.dumps(record,sort_keys=True).encode()).hexdigest()
 
 
 def stage_path(root,stage,ds,params):
     return Path(root)/'stages'/stage/fingerprint(stage,ds,params)[:16]
+
+
+def cube_table_path(root, ds, params):
+    """Resolve a complete table, allowing only explicitly verified source pairs."""
+    current_source = source_hash()
+    receipt = DATA_ROOT / 'cube_table_compatibility.txt'
+    compatible_sources = []
+    if receipt.is_file():
+        for line in receipt.read_text().splitlines():
+            prior, verified = line.split()
+            if verified == current_source:
+                compatible_sources.append(prior)
+    for source in (current_source, *compatible_sources):
+        fingerprint_id = fingerprint('resample', ds, params, source_sha256=source)
+        folder = Path(root) / 'stages' / 'resample' / fingerprint_id[:16]
+        if all((folder / name).is_file() for name in ('summary.json', 'processed.json')):
+            if read(folder / 'summary.json').get('fingerprint') == fingerprint_id:
+                return folder, source
+    raise ValueError('Complete table run first with these settings and a compatible source version')
 
 
 def init_worker(config,selection,params,root,stage):
@@ -141,16 +163,24 @@ def run_batch(recipe_path):
         started=time.time()
         try:
             if stage=='cube':
-                previous=stage_path(root,'resample',ds,params)
-                if not (previous/'summary.json').exists():raise ValueError('Run all resampling first with these same parameters')
-                selection=dict(ds.selection,output_freq_ghz=output_grid(dict(ds.cfg,**params)).tolist())
-                dump(out/'selection.json',selection);dump(out/'processed.json',read(previous/'processed.json'))
-                cfg=dict(ds.cfg,**params,config_sha256=fingerprint(stage,ds,params))
+                previous, table_source = cube_table_path(root, ds, params)
+                cfg = dict(ds.cfg, **params, config_sha256=fingerprint(stage, ds, params))
+                selection = dict(ds.selection, output_freq_ghz=output_grid(cfg).tolist())
+                cell = params.get('cube_cell_arcmin')
+                if cell is not None:
+                    selection['header'] = _auto_header(
+                        ds.ra, ds.dec, cell, frame=cfg.get('coordinate_frame', 'icrs')
+                    )
+                dump(out/'selection.json',selection)
+                dump(out/'processed.json',read(previous/'processed.json'))
+                dump(out/'table_source.json', dict(path=str(previous), source_sha256=table_source))
                 if cfg.get('baseline_components') is not None:cfg['sensitivity_missing_diagnostic']=True
                 dump(root/'status.json',dict(stage=stage,state='running',phase='scan gridding',output=str(out)))
                 grid(cfg,out)
                 dump(root/'status.json',dict(stage=stage,state='running',phase='combination',output=str(out)))
                 result=combine(cfg,out)
+                result['table_source_sha256'] = table_source
+                result['cube_cell_arcmin'] = cell
                 from fastfish.acceleration.runtime import info
                 result['compute']=info(cfg)
                 if recipe.get('validate',False):
