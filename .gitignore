@@ -10,3 +10,4 @@ Example/*/output*/
 *.tmp
 *.lock
 Tcal/*.fits
+.venv-fish/

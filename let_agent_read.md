@@ -25,8 +25,8 @@ English: The real Sun17_A_01 / M01 example includes 32 SCI integrations, AA/BB, 
 ```bash
 git clone https://github.com/Astronlin/NJU_FAST_ISM.git
 cd NJU_FAST_ISM
-python3 -m venv .venv
-source .venv/bin/activate
+python3 -m venv .venv-fish
+source .venv-fish/bin/activate
 python -m pip install -e '.[qt]'
 ```
 
