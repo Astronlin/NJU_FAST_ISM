@@ -11,7 +11,7 @@ GUIDANCE={
     'Tsys calibration':'Click a pointing to inspect the temperature reference. Adjust smoothing in Processing workflow.',
     'Apply calibration':'Compare raw counts above with calibrated temperature below. Inspect AA and BB separately.',
     'Baseline':'Inspect the model, masks and residuals. Edit fit components in Processing workflow.',
-    'Table':'Inspect the resampled AA/BB mean. R/P selects a region for a preview mean.',
+    'Table':'Inspect the resampled (AA + BB) / 2. R/P selects a region for a preview mean.',
 }
 COMMANDS=['tsyscal run','wait','applycal run','wait','baseline run','wait','table run','wait','xy_map run --validate','wait','status']
 

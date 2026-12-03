@@ -427,7 +427,7 @@ class WorkflowDialog(QtWidgets.QDialog):
         self.fields['resample']['n_g'][0].setToolTip(
             'Gaussian mode only. Sets both the target spectral FWHM and the channel spacing, in native channel widths.')
         self.field('resample', 'velocity_range_kms', 'range')
-        self.note('resample', 'After Apply settings, see the resampled AA/BB mean in the spectrum viewer’s Table view.')
+        self.note('resample', 'After Apply settings, see the resampled (AA + BB) / 2 in the spectrum viewer’s Table view.')
         for page in STAGE_COMMANDS:
             self.field(page, 'gpu', 'bool')
         self.note('cube', 'Use a completed spectral table and its saved pointings. An explicit cell size makes a new spatial grid.')

@@ -597,7 +597,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
             method = (f"Gaussian FWHM {params['n_g']:g} native ch" if params['spectral_mode'] == 'gaussian'
                       else f"Rebin ×{params['n_b']}")
             spacing = abs(float(velocity[-1] - velocity[0])) / (len(velocity) - 1)
-            title = f'AA/BB mean · {method} · {len(velocity):,} channels · Δv {spacing:.4g} km/s'
+            title = f'(AA + BB) / 2 · {method} · {len(velocity):,} channels · Δv {spacing:.4g} km/s'
         else:
             velocity, spectrum = data['region_velocity'], data['region_mean']
             title = f"Region mean · {self.state['region_used']} of {self.state['region_total']} spectra"
