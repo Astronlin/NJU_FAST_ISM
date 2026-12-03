@@ -433,6 +433,10 @@ def _header(cfg, selection):
             if key in h:del h[key]
         h.add_history('Ordered configurable components; fit/subtract only within each component range. See saved recipe.json for exact functions and ranges.')
     h['GPU']=bool(cfg.get('gpu',False));h['COMPUTE']='TORCH-CUDA-FP64' if cfg.get('gpu',False) else 'NUMPY-CYGRID'
+    if cfg.get('teaching_example'):
+        h['TEACHING'] = (True, 'Single-beam demonstration cube')
+        h.add_history('Teaching example: 32 Sun17_A_01/M01 spectra along one short track.')
+        h.add_history('Use for gridding practice and channel inspection only.')
     h['SCITIME']='MIDPOINT'
     h['RAWTIME']=cfg.get('science_timestamp_reference','start').upper()
     h['TIMEOFF']='EXPOSURE/2' if cfg.get('science_timestamp_reference','start')=='start' else 'NONE'

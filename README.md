@@ -35,12 +35,12 @@ Start the graphical workflow with `fish-viewer`.
 
 Run from the repository root, using a new output directory:
 
-Follow the [example README](examples/minimal_calibration/README.md) to prepare the session and run the four stages at the FISH prompt.
+Follow the [example README](examples/minimal_calibration/README.md) to prepare the session and run the stages at the FISH prompt or in the Qt workflow.
 
 The [Sun17_A_01/M01 example](examples/minimal_calibration/README.md) includes 32
 real SCI integrations, CAL, Tcal and measured pointings. It runs calibration,
-baseline subtraction and resampling to a 32×2485 spectral table. Full scan data
-are used for spatial cubes.
+baseline subtraction, resampling to a 32×2485 spectral table and gridding to a
+small teaching cube. The cube shows one short beam track and is for practice.
 
 ## Find the right guide
 

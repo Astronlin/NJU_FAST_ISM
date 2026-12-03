@@ -18,9 +18,9 @@ English: Establish whether the user wants the teaching example or a full observa
 
 ## 2. 教学示例 / Teaching example
 
-中文：示例为真实 Sun17_A_01 / M01 数据，含 32 个 SCI 积分、AA/BB、已提取 CAL、Tcal 和测得的指向及 LSRK 因子。运行到重采样光谱表；立方体网格化使用更大的扫描数据。以下命令在系统终端克隆仓库、安装并运行内置示例。
+中文：示例为真实 Sun17_A_01 / M01 数据，含 32 个 SCI 积分、AA/BB、已提取 CAL、Tcal 和测得的指向及 LSRK 因子。可生成重采样光谱表和教学 cube。这个 cube 只覆盖 M01 的一小段扫描轨迹，供练习网格化和验证。以下命令在系统终端克隆仓库、安装并运行内置示例。
 
-English: The real Sun17_A_01 / M01 example includes 32 SCI integrations, AA/BB, extracted CAL, Tcal, measured pointings and LSRK factors. It produces a resampled spectral table; spatial gridding uses a larger scan dataset. Clone the repository, install FISH and run its bundled example in the system terminal.
+English: The real Sun17_A_01 / M01 example includes 32 SCI integrations, AA/BB, extracted CAL, Tcal, measured pointings and LSRK factors. It produces a resampled spectral table and a teaching cube covering one short M01 track. Clone the repository, install FISH and run its bundled example in the system terminal.
 
 ```bash
 git clone https://github.com/Astronlin/NJU_FAST_ISM.git
@@ -39,6 +39,10 @@ example ~/fish-example
 get 0
 tsyscal
 ```
+
+中文：按下文的阶段顺序运行，光谱表完成后执行 `xy_map run --validate`，接着执行 `wait` 和 `xy_map`。Qt 中可用 **Cube (xy_map) → Build cube**，完成后查看通道图。
+
+English: Run the stages below. When the table completes, use `xy_map run --validate`, `wait` and `xy_map`. In Qt, use **Cube (xy_map) → Build cube** and then open a channel map.
 
 ## 3. 完整观测的数据准备 / Prepare a full observation
 
@@ -93,7 +97,7 @@ English: Before batch processing, run `settings` to see the defaults and use `se
 | `applycal run` | calibration | 增益及 RFI 区间 / Gain records and RFI intervals |
 | `baseline run` | baseline | AA/BB 基线模型 / AA/BB baseline fits |
 | `table run` | resample | 公共 LSRK 轴光谱表 / Common-LSRK spectral table |
-| `xy_map run --validate` | cube | 立方体与验证 / Cube and validation, for full scans |
+| `xy_map run --validate` | cube | 立方体与验证 / Cube and validation |
 
 中文：先通过查看器检查各阶段，在修改参数后点击 **Update preview**。按顺序运行并等待每个阶段显示 **Complete**。
 
@@ -111,9 +115,9 @@ wait
 status
 ```
 
-中文：完整扫描数据在光谱表完成后继续网格化和验证。
+中文：教学示例或完整观测的光谱表完成后，继续网格化并验证。
 
-English: For full scan data, continue with gridding and validation after the spectral table is complete.
+English: After the spectral table completes, grid and validate the teaching example or your observation.
 
 ```text
 xy_map run --validate

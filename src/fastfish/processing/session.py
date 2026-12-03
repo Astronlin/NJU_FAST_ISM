@@ -47,6 +47,11 @@ def load_session_catalog(session_path,path,profile=None,expected_revision=None):
     info=dict(source=str(source),snapshot=str(folder/'rfi_catalog.json'),version=catalog['catalog_version'],sha256=digest,profile=profile)
     return write_session(session_path,dict(config=str(config),rfi_catalog_info=info),s['revision'])
 
+def is_teaching_example(state):
+    """Recognize new and earlier bundled Sun17 sessions."""
+    return bool(state.get('teaching_example') or 'example_original_row_offset' in state)
+
+
 def read_session(path):
     value=json.loads(Path(path).read_text())
     if value.get('format')!='fastfish-session-v1':raise ValueError('Not a FISH session file')

@@ -1,6 +1,6 @@
 # Minimal FISH example
 
-Use 32 real Sun17_A_01 / M01 spectra to build a spectral table on a common LSRK velocity grid.
+Use 32 real Sun17_A_01 / M01 spectra to build a spectral table and a small teaching cube on a common LSRK velocity grid.
 
 ## 1. Prepare the session
 
@@ -27,10 +27,22 @@ baseline run
 wait
 table run
 wait
-status
+xy_map run --validate
+wait
+xy_map
 ```
 
-These stages build the temperature reference, calibrate SCI, subtract the baseline and resample the spectra. The default result has **32 × 2485** samples and is indexed by `~/fish-example/table_manifest.json`. Inspect the residual and resampled spectrum in the viewer. Use full scan data to build a spatial cube.
+These stages build the temperature reference, calibrate SCI, subtract the baseline and resample the spectra. The default result has **32 × 2485** samples and is indexed by `~/fish-example/table_manifest.json`. The final command prints the directory containing `Sun17_A_01_M01_teaching_cube.fits`,
+`coverage.fits` and `validation.json`. The default teaching cell size is 0.5 arcmin.
+Check `passed: true` in the validation report.
+
+In Qt, complete **Table → Save spectral table**, then open **Cube (xy_map)** in
+**Processing workflow**, keep **Validate cube** selected, and click **Build cube**.
+Choose a channel and click **Show channel from saved cube** when processing finishes.
+
+**Teaching cube.** The 32 integrations lie along one short M01 track. Use the cube
+to practise gridding, validation and channel inspection. Use scans that cover the
+target field for scientific mapping.
 
 ## Files
 

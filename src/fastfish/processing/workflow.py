@@ -1,5 +1,6 @@
 """Structured viewer requests backed by the same commands as the FISH shell."""
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -7,8 +8,8 @@ import shlex
 
 from fastfish.commands.shell import owned_process, stage_complete, validate_params
 from fastfish.processing.pipeline import read
-from fastfish.processing.session import read_session, write_session
-from fastfish.processing.stages import stage_path
+from fastfish.processing.session import is_teaching_example, read_session, write_session
+from fastfish.processing.stages import TEACHING_CUBE_NAME, stage_path
 
 
 STAGE_COMMANDS = {
@@ -22,7 +23,7 @@ STAGE_COMMANDS = {
 STAGE_PARAMS = {
     'reference': ('n_t_cal', 'n_t_apply', 'gpu'),
     'calibration': ('n_t_cal', 'n_t_apply', 'gpu'),
-    'baseline': ('baseline', 'baseline_components', 'protect_kms', 'local_fit_kms',
+    'baseline': ('baseline', 'baseline_components', 'protect_kms',
                  'baseline_exclusions_kms', 'gpu'),
     'resample': ('spectral_mode', 'n_b', 'n_g', 'native_fwhm_chan', 'velocity_range_kms', 'gpu'),
     'cube': ('gpu',),
@@ -91,15 +92,18 @@ def cube_image(shell, channel):
     from astropy.io import fits
 
     state = shell._state()
-    if state.get('pointing_pending') or shell._cfg().get('omit_gridding'):
-        raise ValueError('A full observation cube is required for a channel preview')
+    cfg = shell._cfg()
+    teaching = is_teaching_example(state)
+    if state.get('pointing_pending') or (cfg.get('omit_gridding') and not teaching):
+        raise ValueError('Prepare a session with gridding enabled before previewing a cube')
     params = dict(state['params'], cube_cell_arcmin=state.get('cube_cell_arcmin'))
     root = Path(state['root'])
     folder = stage_path(root, 'cube', shell._data(), params)
     active = job_info(shell)
     if (active.get('running') and active.get('path') == str(folder)) or not stage_complete(root, folder):
         raise ValueError('Complete the current cube before opening its channel maps')
-    product = folder/(shell._cfg()['name']+'_cube.fits')
+    name = TEACHING_CUBE_NAME if teaching else cfg['name']
+    product = folder/(name+'_cube.fits')
     with fits.open(product, memmap=True) as hdus:
         cube = hdus[0]
         count, ny, nx = cube.data.shape
@@ -128,6 +132,14 @@ def extract_cal(request):
     return result
 
 
+def settings_token(state, cfg):
+    # Selecting a spectrum changes the revision, while leaving processing settings intact.
+    controls = {key: state.get(key) for key in ('config', 'selection', 'root', 'params',
+                                                'pointing_pending', 'cube_cell_arcmin')}
+    payload = json.dumps([controls, cfg], sort_keys=True).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
 def workflow_request(path, request, shell):
     """Execute only supported actions; the displayed command text is never evaluated."""
     action = request['op'][len('workflow_'):]
@@ -149,7 +161,8 @@ def workflow_request(path, request, shell):
             extra['extraction'] = extract_cal(request)
         elif action in ('pointing', 'run', 'apply', 'catalog'):
             state = shell._state()
-            if request['revision'] != state['revision']:
+            cfg = read(state['config'])
+            if request.get('settings_token') != settings_token(state, cfg):
                 raise ValueError('Settings changed in another window. Refresh before making changes.')
             if action == 'pointing':
                 for key, value in request['settings'].items():
@@ -166,7 +179,6 @@ def workflow_request(path, request, shell):
                 if set(changes) - set(STAGE_PARAMS[stage]):
                     raise ValueError('Unexpected parameter for the selected stage')
                 if changes:
-                    cfg = shell._cfg()
                     params = validate_params(cfg, dict(state['params'], **changes))
                     if params.get('gpu', False):
                         from fastfish.acceleration.runtime import info
@@ -185,10 +197,11 @@ def workflow_request(path, request, shell):
     cfg = shell._cfg()
     options = {key: cfg.get(key) for key in shell.PROJECT_SETUP_KEYS}
     options['pointing_workers'] = cfg.get('pointing_workers', 2)
-    data = {'path': str(shell.path), 'root': state['root'], 'revision': state['revision'],
+    data = {'path': str(shell.path), 'root': state['root'], 'settings_token': settings_token(state, cfg),
             'pointing_pending': state.get('pointing_pending', False),
             'project_settings': options, 'params': validate_params(cfg, state['params']),
-            'omit_gridding': cfg.get('omit_gridding', False),
+            'omit_gridding': cfg.get('omit_gridding', False) and not is_teaching_example(state),
+            'teaching_example': is_teaching_example(state),
             'preview_only': cfg.get('preview_only', False),
             'cube_cell_arcmin': state.get('cube_cell_arcmin'),
             'catalog': cfg.get('rfi_catalog', 'packaged'), 'catalog_profile': cfg.get('rfi_profile'),

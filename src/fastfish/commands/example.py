@@ -58,7 +58,7 @@ def prepare(output):
     shutil.copy2(data/'on_off.fits', calfolder/provenance['CAL_original_basename'])
     coordinate_file = root/'pointings.npz'
     shutil.copy2(data/'pointings.npz', coordinate_file)
-    cfg = dict(omit_gridding=True,scans=['Sun17_A_01'], beams=['M01'], rest_freq_ghz=REST_GHZ,
+    cfg = dict(scans=['Sun17_A_01'], beams=['M01'], rest_freq_ghz=REST_GHZ,
         chunk_rows=16, gain_degree=3, n_t_cal=10, n_t_apply=10,
         reference_context_max_rows=10, baseline=True, protect_kms=250.,
         local_fit_kms=1500., alternative_fit_kms=1000., baseline_exclusions_kms=[],
@@ -78,9 +78,9 @@ def prepare(output):
         files=[dict(entry=entry,coordinates=str(coordinate_file))])]),indent=2)+'\n')
     session = root/'fish_session.json'
     write_session(session,dict(config=str(config),selection=str(selection),root=str(root),
-        params=validate_params(cfg,defaults(cfg)),index=0,omit_gridding=True,
+        params=validate_params(cfg,defaults(cfg)),index=0,teaching_example=True,
         example_original_row_offset=1040,
-        example_note='32 real M01 samples. Viewer raw rows 0..31 correspond to original rows 1040..1071. Cached real pointings and LSRK factors are included.'))
+        example_note='32 real M01 samples. Viewer raw rows 0..31 correspond to original rows 1040..1071. Cached real pointings and LSRK factors are included. The cube is a teaching demonstration along a short M01 track.'))
     print('Created session:',session)
     print('Viewer raw rows 0..31 correspond to original SCI rows 1040..1071.')
     print('Open with: fish-viewer --session-state '+str(session))

@@ -8,47 +8,28 @@ from pyqtgraph.Qt import QtCore,QtWidgets
 STEPS=['Footprint','Tsys calibration','Apply calibration','Baseline','Table']
 GUIDANCE={
     'Footprint':'Check the sky coverage, then continue to Tsys calibration. Scan colors identify the loaded scans.',
-    'Tsys calibration':'Click a pointing to inspect the temperature reference. Adjust the smoothing windows, then Update preview.',
+    'Tsys calibration':'Click a pointing to inspect the temperature reference. Adjust smoothing in Processing workflow.',
     'Apply calibration':'Compare raw counts above with calibrated temperature below. Inspect AA and BB separately.',
-    'Baseline':'Add functions in fit order. Inspect RFI/protected bands and residuals, then Update preview.',
-    'Table':'Choose spectral smoothing and output velocity limits. R/P selects a region for a preview mean.',
+    'Baseline':'Inspect the model, masks and residuals. Edit fit components in Processing workflow.',
+    'Table':'Inspect the resampled spectrum. R/P selects a region for a preview mean.',
 }
 COMMANDS=['tsyscal run','wait','applycal run','wait','baseline run','wait','table run','wait','xy_map run --validate','wait','status']
 
 class UsabilityMixin:
-    def setup_guidance(self,toolbar_layout,resample_bar):
-        self.draft_dirty=False;self.syncing_controls=False;self.submitted_draft=None;self.last_preview_error='';self.info_dialogs=[]
+    def setup_guidance(self,toolbar_layout):
+        self.last_preview_error='';self.info_dialogs=[]
         guide=QtWidgets.QWidget();row=QtWidgets.QHBoxLayout(guide);row.setContentsMargins(0,0,0,0)
         self.guide_label=QtWidgets.QLabel();self.guide_label.setWordWrap(True);row.addWidget(self.guide_label,1)
         self.step_next=QtWidgets.QPushButton('Next step →');self.step_next.clicked.connect(self.next_step);row.addWidget(self.step_next)
-        self.gpu_checkbox=QtWidgets.QCheckBox('GPU (CUDA)');self.gpu_checkbox.setChecked(False);self.gpu_checkbox.setToolTip('Opt-in CUDA on the data host. Default off. Requires CUDA PyTorch; GPU batch stages use one worker per device.');self.gpu_checkbox.toggled.connect(self.update_draft_status);row.addWidget(self.gpu_checkbox)
         self.commands_button=QtWidgets.QPushButton('Processing workflow…');self.commands_button.clicked.connect(lambda: self.show_workflow());row.addWidget(self.commands_button)
         toolbar_layout.addWidget(guide)
         details=QtWidgets.QHBoxLayout();toolbar_layout.addLayout(details)
         self.selection_label=QtWidgets.QLabel('Connecting to data…');self.selection_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse);details.addWidget(self.selection_label,1)
-        self.draft_label=QtWidgets.QLabel();details.addWidget(self.draft_label)
-        self.reset_draft_button=QtWidgets.QPushButton('Reset edits');self.reset_draft_button.clicked.connect(self.reset_draft);details.addWidget(self.reset_draft_button)
         self.notice=QtWidgets.QWidget();notice_row=QtWidgets.QHBoxLayout(self.notice);notice_row.setContentsMargins(6,2,6,2)
         self.notice_text=QtWidgets.QLabel();self.notice_text.setWordWrap(True);notice_row.addWidget(self.notice_text,1)
         self.fit_details_button=QtWidgets.QPushButton('Details…');self.fit_details_button.clicked.connect(self.show_fit_details);notice_row.addWidget(self.fit_details_button)
         toolbar_layout.addWidget(self.notice);self.notice.hide()
-        for name in ('vmin','vmax'):
-            spin=QtWidgets.QDoubleSpinBox();spin.setRange(-100000,100000);spin.setDecimals(3);spin.setSuffix(' km/s');setattr(self,name,spin)
-        resample_bar.addWidget(QtWidgets.QLabel('Output velocity from'));resample_bar.addWidget(self.vmin);resample_bar.addWidget(QtWidgets.QLabel('to'));resample_bar.addWidget(self.vmax)
-        tips={
-            'n_t_cal':'Number of CAL timestamps used to smooth ON−OFF when deriving Tsys. 1 disables this averaging.',
-            'n_t_apply':'Number of reference timestamps used to smooth Tpsr before matching SCI times. This is separate from ON−OFF smoothing.',
-            'protect_kms':'H I half-width around 0 km/s in LSRK. These channels cannot anchor a baseline fit.',
-            'n_b':'Number of native channels per output bin. This changes the science spectrum and output channel spacing.',
-        }
-        for key,w in self.controls.items():w.setToolTip(tips[key]);w.valueChanged.connect(self.update_draft_status)
-        self.exclusions.setToolTip('Baseline-only exclusions in LSRK km/s, e.g. [[700,900],[-1200,-1000]]. Use [] for none.')
-        self.exclusions.textChanged.connect(self.update_draft_status)
-        self.mode.currentTextChanged.connect(self.update_draft_status)
-        for w in (self.ng,self.vmin,self.vmax):w.valueChanged.connect(self.update_draft_status)
-        self.ng.setToolTip('Target Gaussian FWHM in native-channel units. Output spacing equals this FWHM.')
-        self.display_bin.setToolTip('Average this many channels only for drawing. 1 shows native channels; science products are unaffected.')
-        self.refit_button.setToolTip('Save the edited settings to this session and recompute the selected preview. Use Processing workflow to run a stage.')
+        self.display_bin.setToolTip('Average channels for display. The lower Table plot shows each output channel.')
         self.busy_label=QtWidgets.QLabel();self.statusBar().addPermanentWidget(self.busy_label)
         self.busy_bar=QtWidgets.QProgressBar();self.busy_bar.setRange(0,0);self.busy_bar.setFixedWidth(85);self.busy_bar.hide();self.statusBar().addPermanentWidget(self.busy_bar)
         self.busy_timer=QtCore.QTimer(self);self.busy_timer.setInterval(1000);self.busy_timer.timeout.connect(self.update_busy)
@@ -57,48 +38,8 @@ class UsabilityMixin:
         display=menu.addAction('Display tools (style, colors, images)');display.setCheckable(True);display.toggled.connect(self.display_tools.setVisible)
         menu.addAction('Plot ranges…',self.show_plot_ranges)
         menu.addAction('Keyboard / mouse help',lambda:self.keyboard.handle('H'))
-        workflow=self.menuBar().addMenu('Workflow');workflow.addAction('Processing workflow…',lambda: self.show_workflow());workflow.addAction('Run commands…',self.show_run_commands);workflow.addAction('Fit details…',self.show_fit_details);workflow.addAction('RFI catalogue…',self.load_rfi_catalog)
-        self.update_guidance();self.update_draft_status()
-
-    def draft_parameters(self):
-        try:extra=json.loads(self.exclusions.text())
-        except ValueError:raise ValueError('Extra exclusions: use pairs such as [[700,900]], or [] for none.') from None
-        from fastfish.baseline.windows import normalize_windows
-        extra=normalize_windows(extra)
-        if self.vmin.value()>=self.vmax.value():raise ValueError('Output velocity: the lower limit must be smaller than the upper limit.')
-        p={k:w.value() for k,w in self.controls.items()}
-        p.update(gpu=self.gpu_checkbox.isChecked(),baseline_components=self.read_components(),baseline_exclusions_kms=extra,spectral_mode=self.mode.currentText(),n_g=self.ng.value(),velocity_range_kms=[self.vmin.value(),self.vmax.value()])
-        return p
-
-    def update_draft_status(self,*args):
-        if not hasattr(self,'draft_label') or self.syncing_controls:return
-        if self.state is None:self.draft_label.setText('');self.reset_draft_button.setEnabled(False);return
-        try:
-            p=self.draft_parameters();self.draft_dirty=any(p[k]!=self.state['params'].get(k,False if k=='gpu' else None) for k in p)
-            text='Unapplied edits · Update preview' if self.draft_dirty else 'Settings applied'
-        except (ValueError,TypeError,KeyError) as exc:self.draft_dirty=True;text='Check settings';self.draft_label.setToolTip(str(exc))
-        else:self.draft_label.setToolTip('Edits are kept until you update the preview or reset them.')
-        self.draft_label.setText(text);self.draft_label.setStyleSheet('color: #9a5800;' if self.draft_dirty else 'color: #25623a;')
-        self.reset_draft_button.setEnabled(self.draft_dirty)
-
-    def sync_parameter_controls(self,params):
-        self.syncing_controls=True
-        try:
-            self.gpu_checkbox.setChecked(params.get('gpu',False))
-            for k,w in self.controls.items():w.setValue(params[k])
-            self.populate_components(params.get('baseline_components',[]))
-            self.exclusions.setText(json.dumps(params.get('baseline_exclusions_kms',[])))
-            self.mode.setCurrentText(params['spectral_mode']);self.ng.setValue(params['n_g'])
-            self.vmin.setValue(params['velocity_range_kms'][0]);self.vmax.setValue(params['velocity_range_kms'][1])
-        finally:self.syncing_controls=False
-        self.update_draft_status()
-
-    def reset_draft(self):
-        if self.state is not None:
-            self.sync_parameter_controls(self.state['params']);self.submitted_draft=None
-            self.last_preview_error='';self.update_notice()
-            self.update_masks(self.stage.currentText()=='Tsys calibration') if self.data is not None and 'rfi_velocity' in self.data else None
-            self.statusBar().showMessage('Edits reset to the settings saved in this session.')
+        workflow=self.menuBar().addMenu('Workflow');workflow.addAction('Processing workflow…',lambda: self.show_workflow());workflow.addAction('Run commands…',self.show_run_commands);workflow.addAction('Fit details…',self.show_fit_details)
+        self.update_guidance()
 
     def update_guidance(self):
         if not hasattr(self,'guide_label'):return
@@ -130,12 +71,12 @@ class UsabilityMixin:
         self.selection_label.setToolTip('Data: {}\nFile: {}\nRun folder: {}\nSpectrum and raw-row indices start at 0.'.format(host,info.get('file','—'),self.state.get('root','—')))
 
     def preview_started(self):
-        self.busy_since=time.monotonic();self.busy_bar.show();self.busy_timer.start();self.update_busy();self.update_draft_status()
+        self.busy_since=time.monotonic();self.busy_bar.show();self.busy_timer.start();self.update_busy()
     def update_busy(self):
         self.busy_label.setText('Preview · {} s'.format(int(time.monotonic()-self.busy_since)))
     def preview_finished(self):
         if self.worker.isRunning():return
-        self.busy_timer.stop();self.busy_bar.hide();self.busy_label.setText('Ready');self.update_draft_status()
+        self.busy_timer.stop();self.busy_bar.hide();self.busy_label.setText('Ready')
 
     def update_notice(self):
         if not hasattr(self,'notice'):return
@@ -158,7 +99,7 @@ class UsabilityMixin:
         report=(self.state or {}).get('fit_report',{})
         text=self.last_preview_error or period_warning(report) or 'No period-boundary warning is reported for the displayed fit.'
         if report:text+='\n\nFit report (AA and BB):\n'+json.dumps(report,indent=2)
-        else:text+='\nOpen Baseline and update the preview to inspect its fit report.'
+        else:text+='\nOpen Baseline to inspect its fit report.'
         self.text_dialog('FISH · preview / fit details',text)
 
     def show_run_commands(self):
@@ -167,9 +108,8 @@ class UsabilityMixin:
             self.text_dialog('Compact example · previews only','This 32-spectrum teaching session supports interactive previews. Use a full observation project for batch reduction and cube gridding.');return
         if self.worker.isRunning() or self.pending_request is not None:
             self.error('Wait for the current preview to finish before preparing processing commands.');return
-        if self.draft_dirty:self.error('Update preview to apply your edits before preparing processing commands.');return
         commands=list(COMMANDS)
-        if self.state.get('omit_gridding'):
+        if self.state.get('omit_gridding') and 'example_original_row_offset' not in self.state:
             commands=commands[:commands.index('xy_map run --validate')]+['status']
         if self.state.get('session_path'):commands.insert(0,'restore '+shlex.quote(self.state['session_path']))
         text='Run these commands in the FISH prompt on the data host.\nEach run processes the entire loaded selection with the saved settings.\nWait for a stage to finish before the next command; investigate any failure.\n\nRun folder: '+self.state.get('root','—')+'\n\n'+'\n'.join(commands)

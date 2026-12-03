@@ -17,6 +17,7 @@ def preview_arrays(ds,s,view=None):
     ctx=ds.files[fi];local=ch*ds.cfg['chunk_rows']+row
     selected=dict(scan=ctx['scan'],beam=ctx['beam'],raw_row=int(ctx['coords']['ids'][local]),file=Path(ctx['entry']['path']).name)
     if view=='Tsys calibration':
+        selected['mjd'] = float(ctx['coords']['mjd'][local])
         return ds.reference_display(fi,ch,params),dict(preview_view=view,selection_info=selected)
     if view=='Apply calibration':
         cal=ds.calibrated(fi,ch,params);sc=cal['scales'][row];f=cal['frequency_ghz']

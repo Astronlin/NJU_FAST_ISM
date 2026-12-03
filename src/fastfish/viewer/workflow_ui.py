@@ -6,6 +6,7 @@ import numpy as np
 import pyqtgraph as pg
 from pyqtgraph.Qt import QtCore, QtWidgets
 
+from fastfish.baseline.components import normalize_components
 from fastfish.processing.workflow import STAGE_COMMANDS, STAGE_PARAMS, setting_command, stage_command
 
 
@@ -88,6 +89,131 @@ class VelocityEditor(QtWidgets.QWidget):
         else:
             for spin, value in zip(self.rows[0][1], values):
                 spin.setValue(value)
+
+
+class BaselineEditor(QtWidgets.QWidget):
+    changed = QtCore.pyqtSignal()
+    invalid = QtCore.pyqtSignal(str)
+
+    def __init__(self):
+        super().__init__()
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        self.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.component_table = QtWidgets.QTableWidget(0, 7)
+        table = self.component_table
+        table.setHorizontalHeaderLabels(['Function', 'Degree', 'Range (km/s)', 'Period (MHz)', '↑', '↓', '×'])
+        table.horizontalHeader().setSectionResizeMode(2, QtWidgets.QHeaderView.Stretch)
+        for index, width in [(0, 119), (1, 58), (3, 98), (4, 28), (5, 28), (6, 28)]:
+            table.setColumnWidth(index, width)
+        table.setToolTip('Fit in list order. H I and detected RFI are excluded from the fit.')
+        layout.addWidget(table)
+        self.add_button = QtWidgets.QPushButton('+ Add component')
+        self.add_button.clicked.connect(lambda: self.add_component())
+        layout.addWidget(self.add_button)
+        self.update_size()
+
+    def update_size(self):
+        rows = self.component_table.rowCount()
+        self.component_table.setFixedHeight(max(82, min(204, 30 + 30 * rows)))
+        self.add_button.setEnabled(rows < 16)
+
+    def add_component(self, spec=None):
+        spec = spec or dict(function='polynomial', degree=1, range_kms=[-1500., 1500.])
+        table = self.component_table
+        row = table.rowCount()
+        table.insertRow(row)
+
+        function = QtWidgets.QComboBox()
+        function.addItems(['sin/cos', 'polynomial'])
+        function.setCurrentText('sin/cos' if spec['function'] == 'sincos' else 'polynomial')
+        degree = QtWidgets.QSpinBox()
+        degree.setRange(0, 20)
+        degree.setValue(spec.get('degree', 1))
+
+        limits = spec.get('range_kms')
+        window = QtWidgets.QLineEdit('full' if limits is None else ':'.join(map(str, limits)))
+        window.setToolTip('Use full or min:max in LSRK km/s. The component fits and subtracts within that range.')
+        if spec.get('period_MHz') is not None:
+            period_text = str(spec['period_MHz'])
+        elif spec.get('period_range_MHz'):
+            period_text = ':'.join(map(str, spec['period_range_MHz']))
+        else:
+            period_text = 'auto'
+        period = QtWidgets.QLineEdit(period_text)
+        period.setToolTip('Use auto, a fixed MHz period, or min:max to search a period interval in MHz.')
+
+        def update_function():
+            polynomial = function.currentText() == 'polynomial'
+            degree.setEnabled(polynomial)
+            period.setEnabled(not polynomial)
+
+        function.currentTextChanged.connect(update_function)
+        update_function()
+        for col, (widget, signal) in enumerate(((function, function.currentTextChanged),
+                                                (degree, degree.valueChanged),
+                                                (window, window.textChanged),
+                                                (period, period.textChanged))):
+            table.setCellWidget(row, col, widget)
+            signal.connect(self.changed.emit)
+        for col, label, delta in [(4, '↑', -1), (5, '↓', 1), (6, '×', 0)]:
+            button = QtWidgets.QPushButton(label)
+            table.setCellWidget(row, col, button)
+            button.clicked.connect(lambda checked=False, b=button, d=delta: self.edit_component(b, d))
+        self.update_size()
+        self.changed.emit()
+
+    def value(self):
+        result = []
+        table = self.component_table
+        for row in range(table.rowCount()):
+            kind = 'sincos' if table.cellWidget(row, 0).currentText() == 'sin/cos' else 'polynomial'
+            window = table.cellWidget(row, 2).text().strip().lower()
+            try:
+                spec = dict(function=kind, range_kms=None if window == 'full' else list(map(float, window.split(':'))))
+            except ValueError:
+                raise ValueError(f'Component {row + 1}: range must be full or min:max in km/s.') from None
+            if kind == 'polynomial':
+                spec['degree'] = table.cellWidget(row, 1).value()
+            else:
+                period = table.cellWidget(row, 3).text().strip().lower()
+                try:
+                    if ':' in period:
+                        spec['period_range_MHz'] = list(map(float, period.split(':')))
+                    else:
+                        spec['period_MHz'] = None if period == 'auto' else float(period)
+                except ValueError:
+                    raise ValueError(f'Component {row + 1}: period must be auto, a positive MHz value, or min:max MHz.') from None
+            result.append(spec)
+        return normalize_components(result)
+
+    def set_value(self, specs):
+        previously_blocked = self.blockSignals(True)
+        try:
+            self.component_table.setRowCount(0)
+            for spec in specs:
+                self.add_component(spec)
+            self.update_size()
+        finally:
+            self.blockSignals(previously_blocked)
+        self.changed.emit()
+
+    def edit_component(self, button, delta):
+        row = self.component_table.indexAt(button.pos()).row()
+        if row < 0:
+            return
+        if delta == 0:
+            self.component_table.removeRow(row)
+            self.update_size()
+            self.changed.emit()
+        elif 0 <= row + delta < self.component_table.rowCount():
+            try:
+                specs = self.value()
+            except ValueError as exc:
+                self.invalid.emit(str(exc))
+                return
+            specs[row], specs[row + delta] = specs[row + delta], specs[row]
+            self.set_value(specs)
 
 
 class WorkflowDialog(QtWidgets.QDialog):
@@ -203,6 +329,10 @@ class WorkflowDialog(QtWidgets.QDialog):
             widget.setRange(*choices)
             widget.setValue(value if value is not None else choices[0])
             signal = widget.valueChanged
+        elif kind == 'components':
+            widget = BaselineEditor()
+            widget.invalid.connect(self.show_error)
+            signal = widget.changed
         elif kind in ('range', 'windows'):
             widget = VelocityEditor(multiple=kind == 'windows')
             signal = widget.changed
@@ -227,7 +357,11 @@ class WorkflowDialog(QtWidgets.QDialog):
             button = QtWidgets.QPushButton('Browse…')
             button.clicked.connect(lambda: self.browse(widget, browse))
             bar.addWidget(button)
-        self.forms[page].addRow(LABELS[key], row)
+        if kind == 'components':
+            self.forms[page].addRow(QtWidgets.QLabel(LABELS[key]))
+            self.forms[page].addRow(row)
+        else:
+            self.forms[page].addRow(LABELS[key], row)
         self.field_rows[page][key] = row
         return widget
 
@@ -282,20 +416,26 @@ class WorkflowDialog(QtWidgets.QDialog):
         self.edit_actions.append(('calibration', self.button('calibration', 'Load catalogue', self.load_catalog)))
         self.button('calibration', 'Copy load catalogue command', self.copy_catalog_command)
         self.field('baseline', 'baseline', 'bool')
-        self.field('baseline', 'baseline_components', 'lines').setReadOnly(True)
-        self.edit_actions.append(('baseline', self.button('baseline', 'Edit components in the spectrum viewer', self.edit_components)))
-        for key in ('protect_kms', 'local_fit_kms'):
-            self.field('baseline', key, 'number', (0, 100000))
+        self.field('baseline', 'protect_kms', 'number', (0, 100000))
         self.field('baseline', 'baseline_exclusions_kms', 'windows')
-        self.note('baseline', 'Use the spectrum viewer to choose and order functions and set their fit ranges and periods.')
+        self.field('baseline', 'baseline_components', 'components')
+        self.note('baseline', 'Apply settings to refresh the spectrum viewer. Run baseline fits the loaded selection.')
         self.field('resample', 'spectral_mode', 'choice', ('rebin', 'gaussian'))
         self.field('resample', 'n_b', 'int', (1, 100000))
         for key in ('n_g', 'native_fwhm_chan'):
             self.field('resample', key, 'number', (0.000001, 100000))
+        self.fields['resample']['n_g'][0].setToolTip(
+            'Gaussian mode only. Sets both the target spectral FWHM and the channel spacing, in native channel widths.')
         self.field('resample', 'velocity_range_kms', 'range')
+        self.note('resample', 'After Apply settings, see the lower plot in the spectrum viewer’s Table view.')
         for page in STAGE_COMMANDS:
             self.field(page, 'gpu', 'bool')
         self.note('cube', 'Use a completed spectral table and its saved pointings. An explicit cell size makes a new spatial grid.')
+        self.teaching_cube_note = QtWidgets.QLabel(
+            'Teaching cube · 32 M01 integrations along one short track. For gridding practice and channel inspection.')
+        self.teaching_cube_note.setWordWrap(True)
+        self.forms['cube'].addRow(self.teaching_cube_note)
+        self.teaching_cube_note.hide()
         self.field('cube', 'override_cell', 'bool')
         self.field('cube', 'cell', 'number', (0.000001, 100000), value=0.5)
         self.field('cube', 'validate', 'bool', value=True)
@@ -324,7 +464,7 @@ class WorkflowDialog(QtWidgets.QDialog):
                 value = widget.isChecked()
             elif kind == 'choice':
                 value = widget.currentText()
-            elif kind in ('int', 'number', 'range', 'windows'):
+            elif kind in ('int', 'number', 'range', 'windows', 'components'):
                 value = widget.value()
             elif kind == 'lines':
                 value = widget.toPlainText().strip()
@@ -344,7 +484,7 @@ class WorkflowDialog(QtWidgets.QDialog):
                     widget.setChecked(bool(value))
                 elif kind == 'choice':
                     widget.setCurrentText(str(value))
-                elif kind in ('range', 'windows'):
+                elif kind in ('range', 'windows', 'components'):
                     widget.set_value(value)
                 elif kind in ('int', 'number'):
                     widget.setValue(value)
@@ -362,16 +502,7 @@ class WorkflowDialog(QtWidgets.QDialog):
 
     def stage_values(self, page):
         options = self.values(page)
-        values = {key: options[key] for key in STAGE_PARAMS[page]}
-        for key in ('baseline_components',):
-            if key in values:
-                try:
-                    values[key] = json.loads(values[key])
-                except ValueError:
-                    raise ValueError(LABELS[key] + ' must be a JSON list') from None
-                if not isinstance(values[key], list):
-                    raise ValueError(LABELS[key] + ' must be a JSON list')
-        return values
+        return {key: options[key] for key in STAGE_PARAMS[page] if key in options}
 
     def run_options(self):
         options = self.values('cube')
@@ -441,6 +572,11 @@ class WorkflowDialog(QtWidgets.QDialog):
             self.commands.setPlainText(str(exc))
         self.command_heading.setText('Equivalent commands · ' + ('system terminal' if self.page == 'extract' else 'FISH prompt'))
         self.fields['cube']['cell'][0].setEnabled(self.fields['cube']['override_cell'][0].isChecked())
+        table = self.fields['resample']
+        gaussian = table['spectral_mode'][0].currentText() == 'gaussian'
+        table['n_g'][0].setEnabled(gaussian)
+        table['native_fwhm_chan'][0].setEnabled(gaussian)
+        table['n_b'][0].setEnabled(not gaussian)
         source = self.fields['project']['source_kind'][0].currentText()
         visible = {'New observation': {'project', 'inputs', 'root'},
                    'Bundled example': {'root'}, 'Saved session': {'saved'}}[source]
@@ -501,10 +637,10 @@ class WorkflowDialog(QtWidgets.QDialog):
                     raise ValueError('Choose the observation folder and raw PSRFITS input')
                 self.send('extract', **args)
             elif page == 'pointing':
-                self.send('pointing', revision=self.snapshot['revision'], settings=self.setup_values())
+                self.send('pointing', settings_token=self.snapshot['settings_token'], settings=self.setup_values())
             else:
                 options = self.run_options() if page == 'cube' else {}
-                self.send('apply' if apply_only else 'run', revision=self.snapshot['revision'],
+                self.send('apply' if apply_only else 'run', settings_token=self.snapshot['settings_token'],
                           stage=page, settings=self.stage_values(page), **options)
         except (ValueError, KeyError) as exc:
             self.show_error(str(exc))
@@ -523,15 +659,6 @@ class WorkflowDialog(QtWidgets.QDialog):
         else:
             self.show_error('Select a session JSON file')
 
-    def edit_components(self):
-        if not self.snapshot.get('path') or self.snapshot.get('pointing_pending'):
-            self.show_error('Prepare pointing before editing baseline components')
-            return
-        self.viewer.open_workflow_session(self.snapshot['path'])
-        self.viewer.stage.setCurrentText('Baseline')
-        self.hide()
-        self.viewer.raise_()
-
     def load_catalog(self):
         choices = self.values('calibration')
         if not self.snapshot.get('path') or self.snapshot.get('pointing_pending'):
@@ -540,7 +667,7 @@ class WorkflowDialog(QtWidgets.QDialog):
             self.show_error('Wait for the running stage before loading a catalogue')
         else:
             self.send('catalog', path=choices['catalog'] or 'packaged',
-                      profile=choices['catalog_profile'] or None, revision=self.snapshot['revision'])
+                      profile=choices['catalog_profile'] or None, settings_token=self.snapshot['settings_token'])
 
     def show_channel(self):
         self.send('cube_image', channel=self.channel.value())
@@ -554,19 +681,24 @@ class WorkflowDialog(QtWidgets.QDialog):
         action = self.request_kind
         state = response['state']
         self.snapshot = state
+        self.teaching_cube_note.setVisible(bool(state.get('teaching_example')))
         if (state.get('path'), state.get('cube_cell_arcmin')) != (
                 previous.get('path'), previous.get('cube_cell_arcmin')):
             self.cube_map.clear()
             self.cube_plot.hide()
             self.cube_label.clear()
             self.channel.setMaximum(100000000)
-        changed = (state.get('path'), state.get('revision')) != (previous.get('path'), previous.get('revision'))
+        changed = (state.get('path'), state.get('settings_token')) != (previous.get('path'), previous.get('settings_token'))
         if state.get('path') and (changed or action in ('new_project', 'pointing', 'open', 'example', 'apply', 'catalog')):
             self.session_heading.setText(state['path'])
+            opened = state.get('path') != previous.get('path') or action in ('new_project', 'open', 'example')
             self.fill('pointing', state['project_settings'])
+            changed_params = {key: value for key, value in state['params'].items()
+                              if opened or previous.get('params', {}).get(key) != value}
             for stage in STAGE_COMMANDS:
-                self.fill(stage, state['params'])
-            self.fill('calibration', {'catalog': state['catalog'], 'catalog_profile': state['catalog_profile']})
+                self.fill(stage, changed_params)
+            if opened or action == 'catalog' or state['catalog'] != previous.get('catalog'):
+                self.fill('calibration', {'catalog': state['catalog'], 'catalog_profile': state['catalog_profile']})
             cell = state['cube_cell_arcmin']
             cell_values = {'override_cell': cell is not None}
             if cell is not None:
@@ -610,6 +742,9 @@ class WorkflowDialog(QtWidgets.QDialog):
                 report += f"\n{result['completed']} extracted; {result['reused']} reused."
             self.log.setPlainText(report)
             self.log.show()
+        elif action == 'apply':
+            self.log.clear()
+            self.log.hide()
         elif state.get('message'):
             self.log.setPlainText(state['message'])
             self.log.show()
@@ -625,10 +760,7 @@ class WorkflowDialog(QtWidgets.QDialog):
             page == 'pointing' and self.snapshot.get('pointing_pending')
         ) or (ready and page in STAGE_COMMANDS and not self.snapshot.get('preview_only') and
               not (page == 'cube' and self.snapshot.get('omit_gridding')))
-        has_preview_edits = (self.viewer.draft_dirty and
-                             self.viewer.visible_session_path == self.snapshot.get('path'))
-        blocked_by_edits = page in STAGE_COMMANDS and has_preview_edits
-        self.run.setEnabled(not busy and bool(allowed) and not job.get('running') and not blocked_by_edits)
+        self.run.setEnabled(not busy and bool(allowed) and not job.get('running'))
         project_title = {'New observation': 'Create session', 'Bundled example': 'Create example',
                          'Saved session': 'Open session'}[self.values('project')['source_kind']]
         titles = dict(project=project_title, extract='Plan / extract CAL', pointing='Calculate pointing',
@@ -636,7 +768,7 @@ class WorkflowDialog(QtWidgets.QDialog):
                       resample='Save spectral table', cube='Build cube')
         self.run.setText(titles[page])
         self.apply.setVisible(page in STAGE_COMMANDS and page != 'cube')
-        self.apply.setEnabled(ready and not busy and not job.get('running') and not blocked_by_edits)
+        self.apply.setEnabled(ready and not busy and not job.get('running'))
         self.refresh.setEnabled(not busy)
         for form_page, button in self.edit_actions:
             button.setEnabled(not busy and not job.get('running') and (form_page == 'project' or ready))
@@ -650,8 +782,8 @@ class WorkflowDialog(QtWidgets.QDialog):
             phase = job.get('phase', 'running')
             progress = f" · {job['completed']}/{job['total']}" if 'completed' in job and 'total' in job else ''
             self.message.setText(f"{job['stage']} · {phase}{progress}")
-        elif blocked_by_edits:
-            self.message.setText('Apply or reset the pending edits in the spectrum viewer before running.')
+        elif self.request_kind == 'apply':
+            self.message.setText('Settings saved. The spectrum viewer is refreshing.')
         elif job:
             outcome = 'Complete' if job.get('complete') else 'Job stopped or failed'
             detail = job['path'] if job.get('complete') else job.get('error', job['log'])
@@ -659,7 +791,7 @@ class WorkflowDialog(QtWidgets.QDialog):
                 detail = f"Validation passed · max {job['validation']['direct_merge_max_K']:.3g} K · " + detail
             self.message.setText(f"{outcome}: {job['stage']} · " + detail)
         elif self.snapshot.get('omit_gridding') and page == 'cube':
-            self.message.setText('The bundled example produces a spectral table. Open a full observation to grid a cube.')
+            self.message.setText('Gridding is disabled for this observation configuration.')
         elif ready:
             self.message.setText('Ready. Run the selected stage using the saved session.')
         elif self.snapshot.get('pointing_pending'):

@@ -24,11 +24,12 @@ fish --help
 
 ## 2. 先运行内置示例
 
-从[示例 README](../examples/minimal_calibration/README.md)复制命令，准备会话后在 `fish>` 中运行四个光谱处理阶段。
+从[示例 README](../examples/minimal_calibration/README.md)复制命令，准备会话后，在 `fish>` 或图形界面中运行各阶段。
 
 输出目录应为新的空目录。示例包含真实 Sun17_A_01/M01 的 32 个积分，
 依次完成温度参考、应用标定、基线扣除和重采样，得到 32×2485 光谱表。
-完整扫描才能用于有意义的空间立方体；本例的教学终点是光谱表。
+光谱表完成后，运行 `xy_map run --validate`、`wait`、`xy_map`，或在 **Processing workflow → Cube (xy_map)** 点击 **Build cube**。
+教学 cube 默认 cell 为 0.5 角分，只覆盖 M01 的一小段扫描轨迹，供练习网格化、验证和查看通道。科学制图需要覆盖目标区域的扫描数据。
 [示例说明](../examples/minimal_calibration/README.md)介绍输入、结果和可调整参数。
 
 ## 3. 准备自己的观测
@@ -107,7 +108,7 @@ go where
 | Extract CAL | 选择原始 PSRFITS，可指定扫描和馈源。先预览匹配计划，再提取 |
 | Footprint | 选择 Tcal、坐标系和并发数，计算指向 |
 | Tsys calibration / Apply calibration | 设置平滑窗口，按需加载 RFI 目录，依次运行温度参考和标定 |
-| Baseline | 在光谱窗口编辑拟合函数，在处理面板设置保护区和排除区，再运行批量拟合 |
+| Baseline | 添加并排序拟合分量，设置每个分量的速度范围、阶数或周期，以及保护区和排除区 |
 | Table | 选择重采样方法、参数和速度范围，保存光谱表 |
 | Cube (xy_map) | 需要时指定 cell（角分），选择是否验证，点击 **Build cube**；完成后选择通道，点击 **Show channel from saved cube** |
 
@@ -126,20 +127,18 @@ fish-viewer --remote USER@HOST \
 | 页面 | 查看内容 |
 | --- | --- |
 | Footprint | 扫描覆盖、位置、扫描/馈源和选中的光谱 |
-| Tsys calibration | CAL 导出的温度参考及其时间变化 |
+| Tsys calibration | CAL 导出的温度参考及其时间变化，竖线标记当前选中 SCI 积分的中点 MJD |
 | Apply calibration | 上图原始 SCI 计数，下图标定后的 K 温度 |
 | Baseline | 基线分量、总模型、残差和拟合排除区 |
-| Table | 公共 LSRK 速度轴上的重采样光谱 |
+| Table | 下图逐通道显示重采样结果，标题标注方法、输出通道数和速度间距 |
 
 选位置或用 Previous/Next 切换光谱；分别检查 AA、BB。
-修改设置后点击 **Update preview**。预览更新会话参数；保存批处理结果使用处理面板或下一节命令。
+处理参数集中在 **Processing workflow**。在右边点击 **Apply settings** 会保存参数并刷新左边的图。完成检查后，在右边点击对应的运行按钮保存批处理结果。
 
-- 基线：点 **+ Add baseline component**，选 sin/cos 或 polynomial，填写范围和阶数/周期。
 - 缩放：Z 选水平范围，Shift+Z 同时选水平和垂直范围；B 返回，F 恢复全范围。
 - 精确坐标范围：**View → Plot ranges…**。这是显示范围；Table 的 Output velocity 决定输出范围。
 - 显示样式：**View → Display tools** 中选择 Centered steps 或 Lines、显示平均和扫描配色。
-- 参数窗口：可分离为独立窗口，关闭后回到主窗口。
-- RFI：**Workflow → RFI catalogue…** 加载目录；红色是检出候选区，灰色是 H I 保护区，紫色是额外基线排除区。
+- RFI：在 **Processing workflow → Apply calibration** 加载目录；红色是检出候选区，灰色是 H I 保护区，紫色是额外基线排除区。
 
 ## 8. 逐步保存结果
 
@@ -154,7 +153,7 @@ set velocity_range_kms [-250,250]
 settings
 ```
 
-列表参数使用 JSON，例如 `set velocity_range_kms [-150,150]`。查看器里的 **Update preview** 也会保存参数。
+列表参数使用 JSON，例如 `set velocity_range_kms [-150,150]`。图形界面里的 **Apply settings** 也会保存参数。
 改过设置后，`status` 显示与当前参数匹配的结果；按提示补跑所需阶段。
 
 在 `fish>` 中执行，每个阶段结束后再进入下一步：
@@ -197,7 +196,7 @@ status
 | sin/cos period | 原始频率轴周期，单位 MHz；auto、固定值或 min:max |
 | polynomial degree | 0 为常数，1 为直线，2 为二次多项式 |
 | spectral_mode, n_b | rebin 模式及重采样因子；示例 n_b = 2 |
-| n_g | Gaussian 模式的目标 FWHM，以原始通道宽为单位 |
+| n_g | Gaussian 模式下的目标 FWHM，也是输出通道间距，以原始通道宽为单位 |
 | velocity_range_kms | 输出 LSRK 速度范围；示例 [-250,250] |
 | workers, io_workers | 处理和 I/O 并发上限，实际数量由内存准入共同决定 |
 
@@ -247,7 +246,7 @@ status
 | --- | --- |
 | 找不到 fish 命令 | 激活安装时的环境，执行 python -m pip show fastfish |
 | SCI 无法关联 CAL/遥测 | 扫描名、馈源、日期和时间覆盖；提取计划和 config.json |
-| 预览参数没变化 | Update preview；确认打开的是当前会话 |
+| 预览参数没变化 | 在 **Processing workflow** 点击 **Apply settings**，并确认打开的是当前会话 |
 | 基线拟合失败 | 当前日志、有效锚点数、保护区、RFI 和组件范围 |
 | GPU 错误或更慢 | 使用默认 CPU；参见 [GPU 指南](gpu.md) 的适用范围和测试证据 |
 | 网格化验证失败 | 保留日志和结果，检查实际后端、覆盖及数值误差后决定修正 |

@@ -22,6 +22,7 @@ from fastfish.rfi.catalog import load_catalog
 from fastfish._paths import DATA_ROOT
 
 _WORKER=None
+TEACHING_CUBE_NAME = "Sun17_A_01_M01_teaching"
 
 
 def fingerprint(stage,ds,params,*,source_sha256=None):
@@ -167,6 +168,13 @@ def run_batch(recipe_path):
                 cfg = dict(ds.cfg, **params, config_sha256=fingerprint(stage, ds, params))
                 selection = dict(ds.selection, output_freq_ghz=output_grid(cfg).tolist())
                 cell = params.get('cube_cell_arcmin')
+                teaching = recipe.get('teaching_example', False)
+                if teaching:
+                    cfg.update(teaching_example=True, name=TEACHING_CUBE_NAME,
+                               grid_row_block=256, grid_channel_block=64)
+                    selection['spectra'] = len(ds.ra)
+                    if cell is None:
+                        cell = 0.5
                 if cell is not None:
                     selection['header'] = _auto_header(
                         ds.ra, ds.dec, cell, frame=cfg.get('coordinate_frame', 'icrs')
@@ -181,6 +189,8 @@ def run_batch(recipe_path):
                 result=combine(cfg,out)
                 result['table_source_sha256'] = table_source
                 result['cube_cell_arcmin'] = cell
+                if teaching:
+                    result['teaching_example'] = True
                 from fastfish.acceleration.runtime import info
                 result['compute']=info(cfg)
                 if recipe.get('validate',False):

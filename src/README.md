@@ -153,15 +153,16 @@ has exited.
 
 Suppose a new baseline option changes science results. Add its default and type/
 range checks in the shell, carry it through session parameters into the effective
-configuration, then expose it in the Qt draft reader and accepted-state sync.
+configuration, then expose it in the corresponding page in `viewer/workflow_ui.py`
+and the stage parameter list in `processing/workflow.py`.
 Include it in relevant preview cache keys and the baseline/downstream stage
 fingerprints in `processing/stages.py`. Check any separate correction path that
 also uses it. A UI-only display option should stay out of science parameters.
 
-The viewer distinguishes saved settings from draft edits. A delayed response must
-not overwrite newer edits. `Update preview` submits validated settings; session
-revision checks prevent stale writers replacing a newer session. Preserve these
-contracts when adding controls. Changing only a label should not trigger a fit.
+The workflow dialog saves validated parameters through **Apply settings** or the
+stage run button. Its settings token detects external parameter changes, while
+session revision checks guard the actual write. Selecting a different spectrum
+does not change the settings token. The plot window reads the saved parameters.
 
 ## Data and scientific contracts to preserve
 
@@ -247,8 +248,10 @@ Sun17_A_01/M01 inputs and README commands for the four spectral
 stages. The example is included in the source distribution.
 
 Its `reference_context_max_rows` limit is enforced by parameter validation and
-reference reads. `omit_gridding` blocks only cube launch, omits cube commands from
-the Qt command dialog/terminal guide, and labels cube status omitted. Older
+reference reads. The bundled example can also generate a small cube from its
+saved pointing track. The recipe marks it as a teaching example, and the FITS
+header records `TEACHING=T`. Older bundled sessions are recognized from their
+saved original-row provenance and can reuse a compatible spectral table. Older
 `preview_only` sessions retain their stricter batch guard. Ordinary configurations
 without these optional flags retain the full workflow. The scheduler detects
 macOS available pages using vm_stat because SC_AVPHYS_PAGES is unavailable there;

@@ -3,7 +3,7 @@ from fastfish._paths import PROJECT_ROOT
 from pathlib import Path
 import argparse,cmd,fcntl,json,os,shlex,signal,socket,subprocess,sys,time,webbrowser
 import numpy as np
-from fastfish.processing.session import read_session,write_session
+from fastfish.processing.session import is_teaching_example,read_session,write_session
 from fastfish.calibration.reference import smoothing_rows
 from fastfish.baseline.windows import normalize_windows
 from fastfish.baseline.components import default_components,normalize_components
@@ -310,7 +310,7 @@ class FishShell(cmd.Cmd):
         print('Edit parameters, then Update preview. Reset edits restores the saved session settings.')
         print('Process the loaded selection, waiting after each stage:')
         for command in ('tsyscal run','applycal run','baseline run','table run','xy_map run --validate'):
-            if command.startswith('xy_map') and self._cfg().get('omit_gridding'):continue
+            if command.startswith('xy_map') and self._cfg().get('omit_gridding') and not is_teaching_example(s):continue
             print('  '+command+'\n  wait')
         print('Use status for progress and output paths. View → Plot ranges controls display only.')
     def do_tsyscal(self,arg):
@@ -378,7 +378,8 @@ class FishShell(cmd.Cmd):
     def _run(self,stage,validate=False,cube_cell_arcmin=None):
         s=self._state();d=self._data();params=validate_params(d.cfg,s['params']);root=Path(s['root'])
         if d.cfg.get('preview_only'):raise ValueError('This compact teaching session supports previews only. Use a full observation project for batch reduction.')
-        if stage=='cube' and d.cfg.get('omit_gridding'):raise ValueError('This spectral-workflow example ends at the table stage; use a spatially extended observation for gridding.')
+        teaching = stage == 'cube' and is_teaching_example(s)
+        if stage=='cube' and d.cfg.get('omit_gridding') and not teaching:raise ValueError('Gridding is disabled in this observation configuration.')
         if params.get('gpu',False):
             from fastfish.acceleration.runtime import info
             print('GPU:',json.dumps(info(dict(d.cfg,**params))))
@@ -386,6 +387,8 @@ class FishShell(cmd.Cmd):
         if stage == 'cube':
             params['cube_cell_arcmin'] = cube_cell_arcmin
             cube_table_path(root, d, params)
+            if teaching:
+                print('Teaching cube: 32 integrations along one short beam track.')
         elif dependency and not (stage_path(root,dependency,d,params)/'summary.json').is_file():raise ValueError('Complete '+{'reference':'tsyscal','calibration':'applycal','baseline':'baseline','resample':'table'}[dependency]+' run first with these settings')
         with (root/'.launch.lock').open('a+') as lock:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
@@ -394,7 +397,7 @@ class FishShell(cmd.Cmd):
             jobs=root/'jobs';jobs.mkdir(exist_ok=True);key=str(time.time_ns());recipe=jobs/(key+'.json');log=jobs/(key+'.log')
             if stage == 'cube':
                 write_session(self.path, {'cube_cell_arcmin': cube_cell_arcmin}, s['revision'])
-            dump(recipe,dict(config=s['config'],selection=s['selection'],root=str(root),stage=stage,params=params,source_sha256=source_hash(),catalog_sha256=d.catalog_sha256,validate=validate))
+            dump(recipe,dict(config=s['config'],selection=s['selection'],root=str(root),stage=stage,params=params,source_sha256=source_hash(),catalog_sha256=d.catalog_sha256,validate=validate,teaching_example=teaching))
             folder = stage_path(root, stage, d, params)
             dump(root/'status.json', dict(stage=stage, state='queued', output=str(folder)))
             with log.open('ab') as output:p=subprocess.Popen([sys.executable,'-m','fastfish.native_stages','--recipe',str(recipe)],stdout=output,stderr=subprocess.STDOUT,start_new_session=True,env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1'))
@@ -408,8 +411,8 @@ class FishShell(cmd.Cmd):
         """status: show running job, stage checkpoints and the table/cube locations."""
         s=self._state();root=Path(s['root']);d=self._data()
         for stage in ('reference','calibration','baseline','resample','cube'):
-            if stage=='cube' and d.cfg.get('omit_gridding'):
-                print('cube omitted: this example ends at the spectral table');continue
+            if stage=='cube' and d.cfg.get('omit_gridding') and not is_teaching_example(s):
+                print('cube omitted by this configuration');continue
             params = dict(s['params'])
             if stage == 'cube':
                 params['cube_cell_arcmin'] = s.get('cube_cell_arcmin')

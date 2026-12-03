@@ -33,8 +33,8 @@ Original FITS timestamps stay unchanged. Coordinate records and cube keywords
 
 ## Baseline components
 
-Add a component with **+ Add baseline component**, choose its function and range,
-then click **Update preview**. Components fit the residual left by preceding
+In **Processing workflow → Baseline**, click **+ Add component**, choose its function
+and range, then click **Apply settings** to refresh the spectrum viewer. Components fit the residual left by preceding
 components, in list order. AA and BB are fitted independently.
 
 | Field | Values and units |
@@ -74,14 +74,12 @@ NaN and a missing-fraction map. This does not mean zero baseline uncertainty.
 
 1. Choose **Stage**; **Next step** follows Footprint, Tsys, Apply calibration,
    Baseline and Table. Scan, beam and raw row identify the selected spectrum.
-2. Edit settings. **Unapplied edits** marks a draft.
-3. Click **Update preview** to save settings and calculate the preview;
-   **Reset edits** restores the session's settings.
-4. Use **Run commands…** to copy the batch commands, then execute them in FISH.
+2. Open **Processing workflow** to edit the processing parameters for the selected stage.
+3. Click **Apply settings** to save the parameters and refresh the spectrum viewer.
+4. Run the stage in **Processing workflow**, or use **Copy commands** to run it in FISH.
 
-The parameter console can be detached and resized. Closing it returns the controls
-to the main window. The preview runs in a worker so the UI can remain responsive.
-Older replies preserve newer selections and pending edits.
+The spectrum window handles selection, display and previews. The separate workflow
+window holds the processing settings and batch actions.
 
 ## Viewer: zoom and display
 
@@ -116,8 +114,8 @@ Catalogue entries guide searches; observed detections supply fitting exclusions.
 Zero detected intervals means none were found by this detector. Science channels
 are retained. Time plots on the Tsys page do not use this spectral key.
 
-Use **Workflow → RFI catalogue…** to load a package-format JSON and optional
-profile. In a remote viewer the path is on the server. `packaged` selects the
+In **Processing workflow → Apply calibration**, use **Load catalogue** to load
+a package-format JSON and optional profile. In a remote viewer the path is on the server. `packaged` selects the
 shared catalogue. In FISH:
 
 ```text
@@ -175,7 +173,7 @@ Published RFI references: see [RFI catalogue](rfi_reference.md). The shared cata
 ## Data extraction, examples and source changes
 
 - [CAL extraction](user_guide_zh.md#4-从原始-psrfits-提取-cal): raw PSRFITS to generated `org_cal`.
-- [Real-data example](../examples/minimal_calibration/README.md): calibration through spectral tables.
+- [Real-data example](../examples/minimal_calibration/README.md): calibration through a teaching cube made from one short beam track.
 - [GPU guide](gpu.md): backend switch, tested operations and numerical limitations.
 - [Developer guide](../src/README.md): module map, cache keys and stage fingerprints.
 
