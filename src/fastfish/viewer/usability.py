@@ -22,7 +22,7 @@ class UsabilityMixin:
         self.guide_label=QtWidgets.QLabel();self.guide_label.setWordWrap(True);row.addWidget(self.guide_label,1)
         self.step_next=QtWidgets.QPushButton('Next step →');self.step_next.clicked.connect(self.next_step);row.addWidget(self.step_next)
         self.gpu_checkbox=QtWidgets.QCheckBox('GPU (CUDA)');self.gpu_checkbox.setChecked(False);self.gpu_checkbox.setToolTip('Opt-in CUDA on the data host. Default off. Requires CUDA PyTorch; GPU batch stages use one worker per device.');self.gpu_checkbox.toggled.connect(self.update_draft_status);row.addWidget(self.gpu_checkbox)
-        self.commands_button=QtWidgets.QPushButton('Run commands…');self.commands_button.clicked.connect(self.show_run_commands);row.addWidget(self.commands_button)
+        self.commands_button=QtWidgets.QPushButton('Processing workflow…');self.commands_button.clicked.connect(lambda: self.show_workflow());row.addWidget(self.commands_button)
         toolbar_layout.addWidget(guide)
         details=QtWidgets.QHBoxLayout();toolbar_layout.addLayout(details)
         self.selection_label=QtWidgets.QLabel('Connecting to data…');self.selection_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse);details.addWidget(self.selection_label,1)
@@ -48,7 +48,7 @@ class UsabilityMixin:
         for w in (self.ng,self.vmin,self.vmax):w.valueChanged.connect(self.update_draft_status)
         self.ng.setToolTip('Target Gaussian FWHM in native-channel units. Output spacing equals this FWHM.')
         self.display_bin.setToolTip('Average this many channels only for drawing. 1 shows native channels; science products are unaffected.')
-        self.refit_button.setToolTip('Save the edited settings to this session and recompute the selected preview. Full processing uses Run commands.')
+        self.refit_button.setToolTip('Save the edited settings to this session and recompute the selected preview. Use Processing workflow to run a stage.')
         self.busy_label=QtWidgets.QLabel();self.statusBar().addPermanentWidget(self.busy_label)
         self.busy_bar=QtWidgets.QProgressBar();self.busy_bar.setRange(0,0);self.busy_bar.setFixedWidth(85);self.busy_bar.hide();self.statusBar().addPermanentWidget(self.busy_bar)
         self.busy_timer=QtCore.QTimer(self);self.busy_timer.setInterval(1000);self.busy_timer.timeout.connect(self.update_busy)
@@ -57,7 +57,7 @@ class UsabilityMixin:
         display=menu.addAction('Display tools (style, colors, images)');display.setCheckable(True);display.toggled.connect(self.display_tools.setVisible)
         menu.addAction('Plot ranges…',self.show_plot_ranges)
         menu.addAction('Keyboard / mouse help',lambda:self.keyboard.handle('H'))
-        workflow=self.menuBar().addMenu('Workflow');workflow.addAction('Run commands…',self.show_run_commands);workflow.addAction('Fit details…',self.show_fit_details);workflow.addAction('RFI catalogue…',self.load_rfi_catalog)
+        workflow=self.menuBar().addMenu('Workflow');workflow.addAction('Processing workflow…',lambda: self.show_workflow());workflow.addAction('Run commands…',self.show_run_commands);workflow.addAction('Fit details…',self.show_fit_details);workflow.addAction('RFI catalogue…',self.load_rfi_catalog)
         self.update_guidance();self.update_draft_status()
 
     def draft_parameters(self):
@@ -80,7 +80,6 @@ class UsabilityMixin:
         else:self.draft_label.setToolTip('Edits are kept until you update the preview or reset them.')
         self.draft_label.setText(text);self.draft_label.setStyleSheet('color: #9a5800;' if self.draft_dirty else 'color: #25623a;')
         self.reset_draft_button.setEnabled(self.draft_dirty)
-        self.commands_button.setEnabled(not self.draft_dirty and not self.worker.isRunning() and self.pending_request is None)
 
     def sync_parameter_controls(self,params):
         self.syncing_controls=True
@@ -105,15 +104,15 @@ class UsabilityMixin:
         if not hasattr(self,'guide_label'):return
         stage=self.stage.currentText();i=STEPS.index(stage)
         self.guide_label.setText('{} / 5 · {}'.format(i+1,GUIDANCE[stage]));self.step_next.setEnabled(True)
-        self.step_next.setText('Next step →' if i<len(STEPS)-1 else 'Region mean')
-        self.step_next.setToolTip('Open '+STEPS[i+1] if i<len(STEPS)-1 else 'Preview the mean of the rectangle/polygon selected on the map (at most 128 spectra).')
+        self.step_next.setText('Next step →' if i<len(STEPS)-1 else 'Cube →')
+        self.step_next.setToolTip('Open '+STEPS[i+1] if i<len(STEPS)-1 else 'Open cube settings and gridding commands.')
         self.graph.ci.layout.setColumnMaximumWidth(0,16777215 if stage=='Footprint' else max(230,self.graph.width()*.37))
         self.update_notice()
 
     def next_step(self):
         i=STEPS.index(self.stage.currentText())
         if i+1<len(STEPS):self.stage.setCurrentText(STEPS[i+1])
-        else:self.region_mean()
+        else:self.show_workflow('cube')
 
     def resizeEvent(self,event):
         super().resizeEvent(event)

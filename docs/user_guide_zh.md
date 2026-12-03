@@ -1,7 +1,7 @@
 # FISH 用户指南
 
 FISH（FAST Interstellar HI）将 FAST 光谱数据处理成公共速度轴光谱表或三维立方体。
-命令行负责保存处理结果，Qt 查看器用于检查光谱、调整参数和预览。
+处理步骤可以在 FISH 命令行或 Qt 的 **Processing workflow** 面板中运行。
 
 本文中的 `/data/PROJECT` 是观测目录示例，`/opt/FISH` 是软件目录示例；请换成自己的位置。
 
@@ -94,7 +94,32 @@ go where
 `go where` 用遥测计算指向及可用数据选择。原始时间戳数与选中的光谱数可能不同，
 以 `selection.json` 和当前状态为准。自动立方体边界包含有效指向和网格核支撑范围。
 
-## 6. 在交互界面检查
+## 6. 在图形界面运行
+
+在安装了 Qt 的环境中运行 `fish-viewer`，或在已有查看器里打开
+**Workflow → Processing workflow…**。左栏选步骤，中间调参数并运行，右栏用
+**Copy commands** 复制等效命令。右栏会标明命令应在系统终端还是 `fish>` 里执行。
+每一步显示完成状态后，再进入下一步。
+
+| 步骤 | 在界面中操作 |
+| --- | --- |
+| Open data | 选择观测目录、SCI 文件和新的输出目录，或打开已有会话、创建内置示例 |
+| Extract CAL | 选择原始 PSRFITS，可指定扫描和馈源。先预览匹配计划，再提取 |
+| Footprint | 选择 Tcal、坐标系和并发数，计算指向 |
+| Tsys calibration / Apply calibration | 设置平滑窗口，按需加载 RFI 目录，依次运行温度参考和标定 |
+| Baseline | 在光谱窗口编辑拟合函数，在处理面板设置保护区和排除区，再运行批量拟合 |
+| Table | 选择重采样方法、参数和速度范围，保存光谱表 |
+| Cube (xy_map) | 需要时指定 cell（角分），选择是否验证，点击 **Build cube**；完成后选择通道，点击 **Show channel from saved cube** |
+
+远程使用时，在本机启动查看器。示例中的 Python 和会话路径位于数据服务器；本机和服务器应使用相同版本的 FISH。
+
+```bash
+fish-viewer --remote USER@HOST \
+  --remote-python /opt/fish-venv/bin/python \
+  --session-state /data/PROJECT/fish_runs/run01/fish_session.json
+```
+
+## 7. 在交互界面检查
 
 通过 Stage 依次查看：
 
@@ -107,7 +132,7 @@ go where
 | Table | 公共 LSRK 速度轴上的重采样光谱 |
 
 选位置或用 Previous/Next 切换光谱；分别检查 AA、BB。
-修改设置后点击 **Update preview**。预览更新会话参数；保存批处理结果使用下一节命令。
+修改设置后点击 **Update preview**。预览更新会话参数；保存批处理结果使用处理面板或下一节命令。
 
 - 基线：点 **+ Add baseline component**，选 sin/cos 或 polynomial，填写范围和阶数/周期。
 - 缩放：Z 选水平范围，Shift+Z 同时选水平和垂直范围；B 返回，F 恢复全范围。
@@ -116,7 +141,7 @@ go where
 - 参数窗口：可分离为独立窗口，关闭后回到主窗口。
 - RFI：**Workflow → RFI catalogue…** 加载目录；红色是检出候选区，灰色是 H I 保护区，紫色是额外基线排除区。
 
-## 7. 逐步保存结果
+## 8. 逐步保存结果
 
 用 `settings` 查看本次会话的默认值。在批处理前，可用 `set` 修改需要的值。以下是示例起点，按自己的观测调整：
 
@@ -159,7 +184,7 @@ status
 运行日志、阶段摘要和 `status` 给出进度与错误。阶段目录通常位于
 `fish_runs/run01/stages/<stage>/<fingerprint>/`；指纹区分输入、参数和软件版本。
 
-## 8. 常用参数
+## 9. 常用参数
 
 下表是教学示例的起点；完整观测根据谱形和元数据选取。
 
@@ -181,7 +206,7 @@ H I 保护区和检出 RFI 决定哪些通道用于拟合。模型仍应用到�
 RFI 目录提供搜索先验，只有观测中检出后才形成拟合排除区。
 显示平均只影响图像，n_b/n_g 会改变输出的光谱响应。
 
-## 9. 找到立方体并恢复会话
+## 10. 找到立方体并恢复会话
 
 完整扫描的 `table run` 完成后，可直接在网格化时选择空间像素大小。例如，生成
 0.5 角分（30 角秒）像素的 cube：
@@ -216,7 +241,7 @@ restore /data/PROJECT/fish_runs/run01/fish_session.json
 status
 ```
 
-## 10. 遇到问题先查看什么
+## 11. 遇到问题先查看什么
 
 | 现象 | 检查入口 |
 | --- | --- |

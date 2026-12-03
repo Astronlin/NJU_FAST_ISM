@@ -395,8 +395,10 @@ class FishShell(cmd.Cmd):
             if stage == 'cube':
                 write_session(self.path, {'cube_cell_arcmin': cube_cell_arcmin}, s['revision'])
             dump(recipe,dict(config=s['config'],selection=s['selection'],root=str(root),stage=stage,params=params,source_sha256=source_hash(),catalog_sha256=d.catalog_sha256,validate=validate))
+            folder = stage_path(root, stage, d, params)
+            dump(root/'status.json', dict(stage=stage, state='queued', output=str(folder)))
             with log.open('ab') as output:p=subprocess.Popen([sys.executable,'-m','fastfish.native_stages','--recipe',str(recipe)],stdout=output,stderr=subprocess.STDOUT,start_new_session=True,env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1'))
-            dump(job,dict(pid=p.pid,stage=stage,recipe=str(recipe),log=str(log)))
+            dump(job,dict(pid=p.pid,stage=stage,recipe=str(recipe),log=str(log),output=str(folder)))
         print('Started',stage,'for',len(d.ra),'spectra; PID',p.pid,'log',log)
     def _finish_table(self):
         s=self._state();d=self._data();folder=stage_path(s['root'],'resample',d,s['params'])

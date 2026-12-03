@@ -134,9 +134,11 @@ class SettingsWindow(QtWidgets.QDialog):
         self.viewer.attach_settings();event.accept()
 
 class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
-    def __init__(self,command,view='baseline'):
+    def __init__(self,command,view='baseline',has_session=True):
         super().__init__();self.setWindowTitle('FISH · native spectral workspace');self.resize(1100,750);self.state=None;self.data=None;self.masks=[];self.last_stage=None;self.footprint_layout=False;self.region_preview_data=None;self.render_cache=OrderedDict();self.render_cache_bytes=0;self.grid_orders={};self.mask_signature=None;self.pending_request=None;self.data_view=None;self.syncing_spectrum_x=False;self.settings_detached=False;self.settings_window=None;self.closing=False;self.synced_params=None
         self.scan_curves={};self.scan_names=[];self.scan_groups=None;self.scan_legend=None
+        self.workflow_dialog = None
+        self.visible_session_path = None
         self.worker=Worker(command);self.worker.ready.connect(self.received);self.worker.failed.connect(self.error);self.worker.finished.connect(self.dispatch_pending)
         root=QtWidgets.QWidget();self.setCentralWidget(root);outer=QtWidgets.QVBoxLayout(root);outer.setContentsMargins(6,6,6,6);outer.setSpacing(4);self.outer_layout=outer
         toolbar=QtWidgets.QWidget();toolbar_layout=QtWidgets.QVBoxLayout(toolbar);toolbar_layout.setContentsMargins(0,0,0,0);toolbar_layout.setSpacing(3);outer.addWidget(toolbar)
@@ -199,7 +201,49 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.marker=self.map.plot(pen=None,symbol='o',symbolSize=12,symbolBrush='#ffba55');self.map.scene().sigMouseClicked.connect(self.clicked)
         self.keyboard=ClassKeys(self)
         self.setup_guidance(toolbar_layout,resample_bar)
-        self.stage.setCurrentText({'where':'Footprint','reference':'Tsys calibration','calibration':'Apply calibration','resample':'Table','baseline':'Baseline'}.get(view,'Baseline'));self.stage_changed();self.theme.currentIndexChanged.connect(self.apply_theme);self.apply_theme();self.statusBar().showMessage('Connecting to computation worker…');self.fetch('map')
+        self.stage.setCurrentText({'where':'Footprint','reference':'Tsys calibration','calibration':'Apply calibration','resample':'Table','baseline':'Baseline'}.get(view,'Baseline'));self.stage_changed();self.theme.currentIndexChanged.connect(self.apply_theme);self.apply_theme();self.statusBar().showMessage('Connecting to computation worker…')
+        if has_session:
+            self.fetch('map')
+        if not has_session or view == 'cube':
+            QtCore.QTimer.singleShot(0, lambda: self.show_workflow('cube' if view == 'cube' else 'project'))
+
+    def is_remote(self):
+        return self.worker.command[0] == 'ssh'
+
+    def show_workflow(self, page=None):
+        from fastfish.viewer.workflow_ui import WorkflowDialog
+        if self.workflow_dialog is None:
+            self.workflow_dialog = WorkflowDialog(self, Worker(self.worker.command))
+        if page is None:
+            page = {'Footprint': 'pointing', 'Tsys calibration': 'reference',
+                    'Apply calibration': 'calibration', 'Baseline': 'baseline',
+                    'Table': 'resample'}[self.stage.currentText()]
+            if not self.state:
+                page = 'project'
+        self.workflow_dialog.select(page)
+        self.workflow_dialog.show()
+        self.workflow_dialog.raise_()
+        self.workflow_dialog.refresh_state()
+
+    def open_workflow_session(self, path):
+        if self.closing:
+            return
+        if path != self.visible_session_path or (self.state or {}).get('pointing_pending'):
+            request = {'op': 'open_session', 'session_path': path}
+            # Never let a response from the previous dataset refill controls as new settings.
+            self.synced_params = None
+            self.draft_dirty = False
+            self.data = None
+            self.data_view = None
+            if self.worker.isRunning():
+                self.pending_request = request
+            else:
+                self.dispatch_request(request)
+        elif self.stage.currentText() == 'Footprint':
+            self.fetch('map')
+        else:
+            self.fetch('point')
+
     def add_component(self,spec=None):
         spec=spec or dict(function='polynomial',degree=1,range_kms=[-1500.,1500.])
         table=self.component_table;row=table.rowCount()
@@ -403,6 +447,11 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
     def received(self,r):
         if self.closing:return
         self.state=r['state'];d=r['data']
+        self.visible_session_path = self.state.get('session_path')
+        if self.state.get('pointing_pending'):
+            self.selection_label.setText('Pointing pending · open Processing workflow')
+            self.statusBar().showMessage('Use the Footprint step to calculate pointing.')
+            return
         self.last_preview_error=''
         info=self.state.get('rfi_catalog_info')
         if info:self.catalog_button.setToolTip('Catalogue: {}\nVersion: {}\nProfile: {}\nSearch priors only; observed detections determine flags.'.format(info['source'],info['version'],info.get('profile') or 'none'))
@@ -686,18 +735,54 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.marker.setData([self.ra[self.state['index']]],[self.dec[self.state['index']]])
         if s in ('Baseline','Table') and self.state.get('fit_report',{}).get('at_search_boundary'):self.plot_title(self.top,self.top.titleLabel.text+' · period at limit')
     def closeEvent(self,event):
+        if self.workflow_dialog is not None and self.workflow_dialog.worker.isRunning():
+            self.statusBar().showMessage('Wait for the current workflow request before closing.')
+            event.ignore()
+            return
         if self.image_loader is not None and self.image_loader.isRunning():
             self.statusBar().showMessage('Wait for the FITS image to finish loading before closing');event.ignore();return
+        if self.workflow_dialog is not None:
+            self.workflow_dialog.shutdown()
         self.closing=True;self.pending_request=None;self.attach_settings()
         if self.scan_legend is not None:self.scan_legend.hide()
         QtWidgets.QApplication.instance().removeEventFilter(self.keyboard)
         self.worker.shutdown();event.accept()
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--remote');p.add_argument('--view',choices=['where','baseline','reference','calibration','resample'],default='where');p.add_argument('--session-state',required=True);p.add_argument('--remote-source',default='/bb8/lingrui/my_projects/FAST_pipeline_v0.0/src');a=p.parse_args()
-    command=[sys.executable,'-m','fastfish.viewer_worker','--session-state',a.session_state]
-    if a.remote and a.remote.startswith('-'):p.error('Invalid SSH host')
-    if a.remote:
-        remote='OPENBLAS_NUM_THREADS=1 PYTHONPATH={} /usr/bin/python3 -m fastfish.viewer_worker --session-state {}'.format(shlex.quote(a.remote_source),shlex.quote(a.session_state));command=['ssh','-o','BatchMode=yes','-o','ConnectTimeout=15',a.remote,remote]
-    pg.setConfigOptions(background='#ffffff',foreground='#000000',antialias=False);app=pg.mkQApp('FISH');window=Viewer(command,a.view);window.fit_screen();window.show();QtCore.QTimer.singleShot(150,window.fit_screen);return app.exec_()
-if __name__=='__main__':raise SystemExit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote')
+    parser.add_argument('--view', choices=['where','baseline','reference','calibration','resample','cube'], default='where')
+    parser.add_argument('--session-state')
+    parser.add_argument('--remote-source', help='Explicit package source directory on the data host')
+    parser.add_argument('--remote-python', help='Absolute path to Python with FISH installed on the data host')
+    args = parser.parse_args()
+    command = ['-m', 'fastfish.viewer_worker']
+    if args.session_state is not None:
+        command += ['--session-state', args.session_state]
+    if args.remote and args.remote.startswith('-'):
+        parser.error('Invalid SSH host')
+    if args.remote:
+        python = args.remote_python or '/usr/bin/python3'
+        if not python.startswith('/'):
+            parser.error('--remote-python must be an absolute path')
+        source = args.remote_source
+        if source is None and args.remote_python is None:
+            source = '/bb8/lingrui/my_projects/FAST_pipeline_v0.0/src'
+        environment = ['OPENBLAS_NUM_THREADS=1']
+        if source is not None:
+            environment.append('PYTHONPATH=' + shlex.quote(source))
+        remote = ' '.join(environment + [shlex.join([python] + command)])
+        command = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', args.remote, remote]
+    else:
+        command.insert(0, sys.executable)
+    pg.setConfigOptions(background='#ffffff', foreground='#000000', antialias=False)
+    app = pg.mkQApp('FISH')
+    window = Viewer(command, args.view, has_session=args.session_state is not None)
+    window.fit_screen()
+    window.show()
+    QtCore.QTimer.singleShot(150, window.fit_screen)
+    return app.exec_()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

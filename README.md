@@ -6,8 +6,9 @@
 
 **FISH (FAST Interstellar HI)** is a Python pipeline for FAST spectral-line observations.
 It covers CAL extraction, temperature calibration, RFI identification, baseline
-subtraction, spectral resampling and cube gridding. Use the terminal to run stages
-and the Qt viewer to inspect spectra and adjust settings.
+subtraction, spectral resampling and cube gridding. Run each stage from the FISH
+prompt or the Qt **Processing workflow**. The workflow shows the equivalent
+commands alongside its settings.
 
 [GitHub](https://github.com/Astronlin/NJU_FAST_ISM) ·
 [中文操作指南](docs/user_guide_zh.md) ·
@@ -27,6 +28,8 @@ python -m pip install -e '.[qt]'
 
 For command-line-only servers, install with `python -m pip install -e .`
 and start `fish --viewer none`.
+
+Start the graphical workflow with `fish-viewer`.
 
 ## Try the bundled real-data example
 

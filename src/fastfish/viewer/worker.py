@@ -4,7 +4,8 @@ from pathlib import Path
 import numpy as np
 from fastfish.processing.session import read_session,write_session,load_session_catalog
 from fastfish.processing.preview import PreviewDataset,C,output_grid,resample
-from fastfish.commands.shell import validate_params
+from fastfish.commands.shell import FishShell,validate_params
+from fastfish.processing.workflow import workflow_request
 from fastfish.rfi.catalog import load_catalog
 
 
@@ -54,9 +55,27 @@ def encode_arrays(arrays,compress=True):
 
 def serve(path):
     ds=None;key=None
+    workflow_shell=FishShell(viewer='none')
     for line in sys.stdin:
         try:
-            req=json.loads(line);s=read_session(path)
+            req=json.loads(line)
+            if req['op'].startswith('workflow_'):
+                path, state, arrays = workflow_request(path, req, workflow_shell)
+                blob=encode_arrays(arrays,compress=req.get('compress',True))
+                print(json.dumps(dict(state=state, arrays=base64.b64encode(blob).decode())), flush=True)
+                continue
+            if req['op'] == 'open_session':
+                candidate = Path(req['session_path']).expanduser().resolve()
+                read_session(candidate)
+                path = candidate
+                req['op'] = 'map'
+            s=read_session(path)
+            if s.get('pointing_pending') and req['op'] == 'map':
+                blob = encode_arrays({}, compress=False)
+                response = dict(state=dict(s, session_path=str(Path(path).resolve())),
+                                arrays=base64.b64encode(blob).decode())
+                print(json.dumps(response), flush=True)
+                continue
             with contextlib.redirect_stdout(sys.stderr):
                 if req['op']=='catalog':
                     edit=req.get('updates',{});s=load_session_catalog(path,edit['catalog_path'],edit.get('catalog_profile'),req['revision'])
@@ -95,5 +114,5 @@ def serve(path):
         print(json.dumps(result),flush=True)
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--session-state',required=True);a=p.parse_args();serve(a.session_state)
+    p=argparse.ArgumentParser();p.add_argument('--session-state');a=p.parse_args();serve(a.session_state)
 if __name__=='__main__':main()
