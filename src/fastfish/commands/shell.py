@@ -235,25 +235,77 @@ class FishShell(cmd.Cmd):
         index=s['index']+1 if value=='next' else s['index']-1 if value=='previous' else int(value)
         if not 0<=index<len(d.ra):raise ValueError('Spectrum index outside selection')
         write_session(self.path,dict(index=index));print('Spectrum',index,'RA/Dec',float(d.ra[index]),float(d.dec[index]))
+    PROJECT_SETUP_KEYS = (
+        'tcal_path', 'coordinate_frame', 'workers', 'io_workers', 'pointing_workers',
+    )
+
+    def _set_project_option(self, key, value):
+        state = self._state()
+        if not state.get('project_root') or not state.get('pointing_pending'):
+            raise ValueError(f'Set {key} after project/file in and before go where')
+        if key == 'tcal_path':
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError('tcal_path must be a path to a Tcal FITS file')
+            path = (Path(state['project_root']) / Path(value).expanduser()).resolve()
+            if not path.is_file():
+                raise ValueError(f'Tcal file not found: {path}')
+            value = str(path)
+        elif key == 'coordinate_frame':
+            if value not in ('icrs', 'galactic'):
+                raise ValueError('coordinate_frame must be icrs or galactic')
+        elif type(value) is not int or not 1 <= value <= 64:
+            raise ValueError(f'{key} must be an integer from 1 to 64')
+        with (Path(state['root']) / '.pointing.lock').open('a+') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise ValueError('Pointing is running; wait for it to finish') from None
+            latest = self._state()
+            if latest['revision'] != state['revision'] or Path(state['selection']).is_file():
+                raise ValueError('Project setup changed; check settings before proceeding')
+            cfg = self._cfg()
+            cfg[key] = value
+            dump(Path(state['config']), cfg)
+        print('Project settings:', json.dumps({key: value}))
+
     def do_set(self,arg):
-        """set KEY JSON_VALUE: change settings, e.g. set n_b 4; set velocity_range_kms [-100,100]; set baseline_exclusions_kms [[700,900]]."""
-        key,sep,value=arg.strip().partition(' ')
-        if not sep or key not in self._state()['params']:raise ValueError('Use set KEY JSON_VALUE; settings lists the keys')
-        try:parsed=json.loads(value)
+        """set KEY VALUE: change session parameters or project setup before go where. Use settings to see the keys."""
+        words = arg.split(maxsplit=1)
+        if len(words) != 2:
+            raise ValueError('Use set KEY VALUE; settings lists the keys')
+        key, value = words
+        try:
+            parsed = json.loads(value)
         except json.JSONDecodeError:
-            if key=='spectral_mode':parsed=value
-            else:raise ValueError('Value must be JSON, e.g. 10, true, [-100,100]')
-        self._set({key:parsed})
+            if key in ('spectral_mode', 'coordinate_frame', 'tcal_path'):
+                parsed = value.strip()
+            else:
+                raise ValueError('Value must be JSON, e.g. 10, true, [-100,100]') from None
+        if key in self.PROJECT_SETUP_KEYS:
+            self._set_project_option(key, parsed)
+        elif key in self._state()['params']:
+            self._set({key: parsed})
+        else:
+            raise ValueError('Unknown setting: '+key+'. Use settings to list the keys')
+
     def do_settings(self,arg):
-        """settings: show the settings currently shared with the plot window."""
-        print(json.dumps(self._state(),indent=2))
+        """settings: show session parameters and the project settings used to prepare pointing."""
+        state = self._state()
+        if state.get('project_root'):
+            cfg = self._cfg()
+            state['project_settings'] = {key: cfg.get(key) for key in self.PROJECT_SETUP_KEYS}
+            state['project_settings']['pointing_workers'] = cfg.get('pointing_workers', 2)
+        print(json.dumps(state,indent=2))
     def do_guide(self,arg):
         """guide: show the inspection and processing workflow without loading spectra."""
         if arg.strip():raise ValueError('Usage: guide')
         if self.path is None:
             print('Start: project DIRECTORY, then file in org_spec/.../*.fits, list, and go where.');return
         s=self._state();print('Session:',self.path);print('Run folder:',s['root'])
-        if s.get('pointing_pending'):print('Next: go where to calculate or load the footprint.');return
+        if s.get('pointing_pending'):
+            print('Use settings to inspect defaults. Use set tcal_path, set workers, set io_workers,')
+            print('set pointing_workers or set coordinate_frame before go where.')
+            print('Next: go where to calculate or load the footprint.');return
         print('Inspect: tsyscal → applycal → baseline → table. In Qt, use View or Next step.')
         print('Edit parameters, then Update preview. Reset edits restores the saved session settings.')
         print('Process the loaded selection, waiting after each stage:')

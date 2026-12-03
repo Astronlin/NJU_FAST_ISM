@@ -6,10 +6,11 @@ the temperature reference used to calibrate SCI.
 
 ## Choose a file
 
-Set `tcal_path` in the observation's `config.json` to the appropriate FITS file:
+After importing SCI, set the observation's Tcal FITS path in the FISH prompt before
+running `go where`:
 
-```json
-{"tcal_path": "/opt/FISH/Tcal/observation.fits"}
+```text
+set tcal_path "/opt/FISH/Tcal/observation.fits"
 ```
 
 Choose the reference by observation date, receiver, feed, polarization and frequency

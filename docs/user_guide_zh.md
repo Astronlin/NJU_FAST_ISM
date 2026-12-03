@@ -75,25 +75,21 @@ file in org_spec/SCAN/DATE/*_N_*.fits --run-root /data/PROJECT/fish_runs/run01
 list
 ```
 
-将 `SCAN`、`DATE` 和文件匹配式换成实际数据。FISH 会显示会话位置。
-在另一个编辑器打开该输出目录的 `config.json`，更新以下字段并保存；
-这是完整配置中的部分字段，不是替换整个文件：
-
-```json
-{
-  "tcal_path": "/opt/FISH/Tcal/observation.fits",
-  "workers": 4,
-  "io_workers": 4
-}
-```
-
-确认 Tcal 适用于此次观测，然后在同一 FISH 会话继续：
+将 `SCAN`、`DATE` 和文件匹配式换成实际数据。在同一个 `fish>` 中设置本次观测：
 
 ```text
-go where /workers 4
-get 0
+set tcal_path "/opt/FISH/Tcal/observation.fits"
+set workers 4
+set io_workers 4
+set pointing_workers 4
+set coordinate_frame icrs
 settings
+go where
 ```
+
+`workers` 是处理并发上限，`io_workers` 是读写并发上限，`pointing_workers` 用于指向计算。
+`coordinate_frame` 可设为 `icrs`（赤经、赤纬）或 `galactic`（银经、银纬）。
+请在 `go where` 之前完成这些项目设置。Tcal 路径可写绝对路径或相对观测项目的路径。
 
 `go where` 用遥测计算指向及可用数据选择。原始时间戳数与选中的光谱数可能不同，
 以 `selection.json` 和当前状态为准。自动立方体边界包含有效指向和网格核支撑范围。
@@ -121,6 +117,20 @@ settings
 - RFI：**Workflow → RFI catalogue…** 加载目录；红色是检出候选区，灰色是 H I 保护区，紫色是额外基线排除区。
 
 ## 7. 逐步保存结果
+
+用 `settings` 查看本次会话的默认值。在批处理前，可用 `set` 修改需要的值。以下是示例起点，按自己的观测调整：
+
+```text
+set n_t_cal 10
+set n_t_apply 10
+set protect_kms 250
+set n_b 2
+set velocity_range_kms [-250,250]
+settings
+```
+
+列表参数使用 JSON，例如 `set velocity_range_kms [-150,150]`。查看器里的 **Update preview** 也会保存参数。
+改过设置后，`status` 显示与当前参数匹配的结果；按提示补跑所需阶段。
 
 在 `fish>` 中执行，每个阶段结束后再进入下一步：
 

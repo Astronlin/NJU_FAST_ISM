@@ -65,31 +65,25 @@ fish-extract-cal /data/PROJECT/raw_psr --project /data/PROJECT --dry-run
 fish-extract-cal /data/PROJECT/raw_psr --project /data/PROJECT
 ```
 
-中文：在系统终端运行 `fish --viewer qt`。进入 FISH 后选择 SCI，并计算指向。把示例路径和文件匹配式替换成实际观测。查看生成的 `config.json`，设置本次观测的 `tcal_path`、`workers` 和 `io_workers`，再执行 `go where`；可从 4 个处理/I/O worker 开始，并保留内存准入。
+中文：在系统终端运行 `fish --viewer qt`。在同一个 `fish>` 会话导入 SCI 并使用 `set` 设置观测参数，然后计算指向。把路径和文件匹配式换成实际观测。
 
-English: Start `fish --viewer qt` in the system terminal. In FISH, select SCI and prepare pointings. Replace the example paths and file pattern with the actual observation. Inspect the generated `config.json`, set this observation's `tcal_path`, `workers` and `io_workers`, then run `go where`. Start with four processing/I/O workers and retain memory admission.
+English: Start `fish --viewer qt` in the system terminal. In one FISH session, import SCI, use `set` for project options, then prepare the pointings. Replace the paths and pattern with those of the observation.
 
 ```text
 project /data/PROJECT
 file in org_spec/SCAN/DATE/*_N_*.fits --run-root /data/PROJECT/fish_runs/run01
-list
+set tcal_path "/opt/FISH/Tcal/observation.fits"
+set workers 4
+set io_workers 4
+set pointing_workers 4
+set coordinate_frame icrs
+settings
+go where
 ```
 
-```json
-{
-  "tcal_path": "/opt/FISH/Tcal/observation.fits",
-  "workers": 4,
-  "io_workers": 4
-}
-```
+中文：在处理前运行 `settings` 查看默认值，用 `set KEY VALUE` 修改本次会话参数，例如 `set n_t_cal 10`、`set n_b 2` 或 `set velocity_range_kms [-150,150]`。改变设置后用 `status` 检查依赖阶段。
 
-中文：上面的 JSON 是要更新的字段。保存完整配置文件后，在同一 FISH 会话继续。
-
-English: The JSON shows the fields to update. Save the complete configuration file and continue in the same FISH session.
-
-```text
-go where /workers 4
-```
+English: Before batch processing, run `settings` to see the defaults and use `set KEY VALUE` to customize the session. Examples include `set n_t_cal 10`, `set n_b 2` and `set velocity_range_kms [-150,150]`. Check stage dependencies with `status` after parameter changes.
 
 ## 4. 共用处理顺序 / Shared processing sequence
 
