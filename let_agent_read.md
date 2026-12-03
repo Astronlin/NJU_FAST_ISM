@@ -2,7 +2,7 @@
 
 Updated: 2026-12-03
 
-本地操作指南 / Local user guide: [docs/user_guide_zh.md](docs/user_guide_zh.md)
+中文用户指南 / Chinese user guide: https://github.com/Astronlin/NJU_FAST_ISM/blob/main/docs/user_guide_zh.md
 Languages: 中文 / English
 
 - 快速上手 / Quick start: https://astronlin.github.io/tutorials/fish-calibration/
@@ -46,9 +46,9 @@ English: Run the stages below. When the table completes, use `xy_map run --valid
 
 ## 3. 完整观测的数据准备 / Prepare a full observation
 
-中文：收集原始脉冲星终端 PSRFITS、窄带 SCI、匹配的馈源遥测和 Tcal FITS。`org_cal` 是提取步骤生成的输出。根据实际文件的扫描名、日期、馈源和时间覆盖进行匹配。
+中文：准备窄带 SCI、匹配的馈源遥测、Tcal FITS 和已提取的 CAL。需要提取 CAL 时，从原始脉冲星终端 PSRFITS 生成 `org_cal`。根据实际文件的扫描名、日期、馈源和时间覆盖进行匹配。
 
-English: Gather raw pulsar-backend PSRFITS, narrow-band SCI, matching feed telemetry and Tcal FITS. The extraction step generates `org_cal`. Match scan names, dates, feeds and time coverage using the actual files.
+English: Prepare narrow-band SCI, matching feed telemetry, the Tcal FITS reference and extracted CAL. If CAL needs extraction, use the raw pulsar-backend PSRFITS to generate `org_cal`. Match scan names, dates, feeds and time coverage.
 
 ```text
 /data/PROJECT/
@@ -99,9 +99,9 @@ English: Before batch processing, run `settings` to see the defaults and use `se
 | `table run` | resample | 公共 LSRK 轴光谱表 / Common-LSRK spectral table |
 | `xy_map run --validate` | cube | 立方体与验证 / Cube and validation |
 
-中文：先通过查看器检查各阶段，在修改参数后点击 **Update preview**。按顺序运行并等待每个阶段显示 **Complete**。
+中文：先通过查看器检查各阶段，在 **Processing workflow** 修改参数后点击 **Apply settings**。按顺序运行并等待每个阶段显示 **Complete**。
 
-English: Inspect each stage in the viewer and click **Update preview** after parameter edits. Run stages in order and wait for **Complete** at each stage.
+English: Inspect each stage in the viewer and click **Apply settings** in **Processing workflow** after parameter edits. Run stages in order and wait for **Complete** at each stage.
 
 ```text
 tsyscal run
