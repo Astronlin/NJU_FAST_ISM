@@ -4,43 +4,48 @@
 
 # FISH
 
-FISH (**FAST Interstellar HI**) is a Python pipeline for FAST spectral-line data. It provides noise-diode
-CAL extraction, pointing, temperature calibration, RFI identification, baseline
-subtraction, spectral resampling and cube gridding. Use the command line for
-processing and the Qt viewer to inspect spectra and adjust parameters.
+**FISH (FAST Interstellar HI)** is a Python pipeline for FAST spectral-line observations.
+It covers CAL extraction, temperature calibration, RFI identification, baseline
+subtraction, spectral resampling and cube gridding. Use the terminal to run stages
+and the Qt viewer to inspect spectra and adjust settings.
 
-[GitHub project](https://github.com/Astronlin/NJU_FAST_ISM)
+[GitHub](https://github.com/Astronlin/NJU_FAST_ISM) ·
+[中文操作指南](docs/user_guide_zh.md) ·
+[Online quick start](https://astronlin.github.io/tutorials/fish-calibration/)
 
-## Installation
+## Install
 
-From the repository root, in an activated Python environment:
+In a system terminal (Python 3.8 or newer):
 
 ```bash
+git clone https://github.com/Astronlin/NJU_FAST_ISM.git
+cd NJU_FAST_ISM
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -e '.[qt]'
-fish --viewer qt
 ```
 
-## Built-in example
+For command-line-only servers, install with `python -m pip install -e .`
+and start `fish --viewer none`.
 
-The [Sun17_A_01 / M01 example](examples/minimal_calibration/README.md) is in
-`examples/minimal_calibration/`. It includes 32 real science integrations,
-AA/BB polarizations, matching CAL, Tcal and pointings. The example demonstrates
-calibration, baseline subtraction and resampling to a spectral table.
+## Try the bundled real-data example
 
-```bash
-python examples/minimal_calibration/run_workflow.py --output "$HOME/fish-example"
-fish-viewer --session-state "$HOME/fish-example/fish_session.json"
-```
+Run from the repository root, using a new output directory:
 
-## Documentation
+Follow the [example README](examples/minimal_calibration/README.md) to prepare the session and run the four stages at the FISH prompt.
 
-- [中文简明指南（PDF）](docs/FISH_原始数据到立方体_中文简明指南.pdf)
-- [Local documentation](docs/README.md)
-- [Quick start](https://astronlin.github.io/tutorials/fish-calibration/)
-- [Detailed tutorial](https://astronlin.github.io/tutorials/fish-calibration/detailed.html)
-- [AI assistant guide · 中文 / English](let_agent_read.md)
-- [Developer guide and source map](src/README.md)
-- [RFI catalogue](RFI_REFERENCE.md) · [GPU options](GPU.md) · [Technical notes](docs/technical_notes.md)
+The [Sun17_A_01/M01 example](examples/minimal_calibration/README.md) includes 32
+real SCI integrations, CAL, Tcal and measured pointings. It runs calibration,
+baseline subtraction and resampling to a 32×2485 spectral table. Full scan data
+are used for spatial cubes.
+
+## Find the right guide
+
+- [Documentation index](docs/README.md): user, parameter and developer guides.
+- [中文简明指南 PDF](docs/FISH_原始数据到立方体_中文简明指南.pdf): a short printable workflow.
+- [Detailed online tutorial](https://astronlin.github.io/tutorials/fish-calibration/detailed.html): step-by-step viewer and terminal use.
+- [AI assistant guide · 中文 / English](let_agent_read.md): task setup, commands and source map.
+- [Developer guide](src/README.md): where to read and change the code.
 
 ## License
 

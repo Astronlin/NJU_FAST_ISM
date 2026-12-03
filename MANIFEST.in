@@ -1,6 +1,8 @@
-recursive-include examples/minimal_calibration *.md *.py *.ipynb *.fits *.json *.png
+recursive-include examples/minimal_calibration *.md *.py *.fits *.json
 include examples/minimal_calibration/data/pointings.npz
-include GPU.md
-recursive-include tests test_gpu_backend.py
+recursive-include tests *.py *.md
 include let_agent_read.md
 recursive-include docs *.md *.png *.txt *.pdf
+prune docs/archive/design
+include src/README.md
+include Tcal/README.md

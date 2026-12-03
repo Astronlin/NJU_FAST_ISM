@@ -4,15 +4,37 @@
 Writes only a new external workspace; observations are never changed.
 """
 from pathlib import Path
-import argparse
 import json
 import shutil
 import numpy as np
 from astropy.io import fits
-from calibrate import HERE, load_inputs, REST_GHZ
+import hashlib
+from fastfish._paths import PROJECT_ROOT
 from fastfish.commands.shell import defaults, validate_params
 from fastfish.io.fits_stream import spectral_metadata
 from fastfish.processing.session import write_session
+
+
+HERE = PROJECT_ROOT / "examples" / "minimal_calibration"
+REST_GHZ = 1.420405751768
+
+
+def load_inputs():
+    data = HERE / 'data'
+    if not (data / 'provenance.json').is_file():
+        raise ValueError('Bundled example data are missing. Install FISH from the source checkout.')
+    provenance = json.loads((data / 'provenance.json').read_text())
+    for name, record in provenance['files'].items():
+        content = (data / name).read_bytes()
+        if len(content) != record['bytes'] or hashlib.sha256(content).hexdigest() != record['sha256']:
+            raise ValueError('Input checksum mismatch: ' + name)
+    with fits.open(data / 'science.fits', memmap=True) as h:
+        tab = h[1].data
+        raw = tab['DATA'].astype(float)
+        frequency = (float(tab['FREQ'][0]) + np.arange(raw.shape[1]) * float(tab['CHAN_BW'][0])) / 1000
+        # Original SCI UTOBS is integration start; CAL times are already midpoints.
+        times = tab['UTOBS'].copy() + tab['EXPOSURE'].copy() / (2 * 86400)
+    return raw, frequency, times, provenance
 
 
 def prepare(output):
@@ -64,9 +86,3 @@ def prepare(output):
     print('Open with: fish-viewer --session-state '+str(session))
     print('Initial stage: Footprint. Choose Tsys calibration, then Apply calibration.')
     return session
-
-
-if __name__=='__main__':
-    parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output',required=True)
-    prepare(parser.parse_args().output)

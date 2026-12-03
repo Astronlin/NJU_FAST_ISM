@@ -1,6 +1,8 @@
 # FISH：AI 助手阅读入口 / FISH: entry point for AI assistants
 
 Updated: 2026-12-03
+
+本地操作指南 / Local user guide: [docs/user_guide_zh.md](docs/user_guide_zh.md)
 Languages: 中文 / English
 
 - 快速上手 / Quick start: https://astronlin.github.io/tutorials/fish-calibration/
@@ -25,18 +27,15 @@ git clone https://github.com/Astronlin/NJU_FAST_ISM.git
 cd NJU_FAST_ISM
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[notebook,qt]'
-python examples/minimal_calibration/prepare_viewer.py \
-  --output "$HOME/fish-suna01-session"
-fish --viewer qt
+python -m pip install -e '.[qt]'
 ```
 
-中文：在 FISH 的 `fish>` 提示符下恢复会话、选取第一个光谱并预览温度参考。命令行服务器可使用 `fish --viewer none`。
+中文：执行 `fish --viewer qt`。在 FISH 的 `fish>` 提示符下创建示例会话、选取第一个光谱并预览温度参考。命令行服务器可使用 `fish --viewer none`。
 
-English: At the FISH `fish>` prompt, restore the session, select the first spectrum and preview its temperature reference. Use `fish --viewer none` for a command-line server session.
+English: Start `fish --viewer qt` in another terminal. At the FISH `fish>` prompt, create the example session, select the first spectrum and preview its temperature reference. Use `fish --viewer none` for a command-line server session.
 
 ```text
-restore ~/fish-suna01-session/fish_session.json
+example ~/fish-example
 get 0
 tsyscal
 ```
@@ -56,9 +55,9 @@ English: Gather raw pulsar-backend PSRFITS, narrow-band SCI, matching feed telem
   fish_runs/                      # Sessions and products
 ```
 
-中文：若安装版本提供 `fish-extract-cal`，先查看帮助和提取计划，再执行批量提取。其他版本按其 README 中的提取入口处理。仓库内置示例自带已提取的 CAL。
+中文：当前版本提供 `fish-extract-cal`；先查看帮助和提取计划，再执行批量提取。仓库内置示例自带已提取的 CAL。
 
-English: When the installed version provides `fish-extract-cal`, inspect its help and extraction plan, then run batch extraction. For other versions, follow the extraction entry point documented in their README. The bundled example includes extracted CAL.
+English: This version provides `fish-extract-cal`. Inspect its help and extraction plan, then run batch extraction. The bundled example includes extracted CAL.
 
 ```bash
 fish-extract-cal --help
@@ -155,7 +154,7 @@ English: The teaching extract supports time-smoothing windows of 1–10. Select 
 | --- | --- |
 | `README.md`, `pyproject.toml` | 安装、入口和依赖 / Installation, entry points and dependencies |
 | `src/README.md` | 开发者模块导览 / Developer module guide |
-| `examples/minimal_calibration/` | 真实教学数据、准备脚本和 Notebook / Real example, preparation and notebook |
+| `examples/minimal_calibration/` | 真实教学数据和单一工作流 / Real data and one runnable workflow |
 | `src/fastfish/commands/shell.py` | FISH 命令、默认参数和校验 / Commands, defaults and validation |
 | `src/fastfish/io/` | SCI/CAL 读取与提取 / SCI/CAL readers and extraction |
 | `src/fastfish/pointing/` | 指向、时间和 Doppler / Pointing, timing and Doppler |
@@ -171,3 +170,15 @@ English: The teaching extract supports time-smoothing windows of 1–10. Select 
 中文：恢复已有项目时，读取 `fish_session.json`、`config.json`、`status`、当前任务日志及阶段摘要，按兼容性复用已完成结果。比较不同设置时使用独立输出目录并记录输入、软件版本和参数。完成后报告原始与选择的光谱数、完成阶段、输出路径、形状、验证结果，以及基线/RFI 检查。数值验证反映运算一致性；基线质量与绝对温标还需要依据观测评估。
 
 English: To resume a project, read `fish_session.json`, `config.json`, `status`, the current job log and stage summaries; reuse completed products according to compatibility. Compare settings in separate workspaces and record inputs, software version and parameters. Report raw and selected spectrum counts, completed stages, product paths, dimensions, validation results and baseline/RFI checks. Numerical validation assesses arithmetic consistency; baseline quality and absolute calibration also require assessment from the observation.
+
+## 8. 文档与清理 / Documentation and cleanup
+
+中文：把系统终端命令与 `fish>` 命令分开给出。使用说明性路径，并解释每步输出。
+保留适用的回归测试和内置教学数据；可再生成的缓存与旧运行输出应先按用途辨认。
+以当前 Markdown 指南为准，历史 PDF 和设计幻灯片用于追溯。
+
+English: Separate system-terminal commands from `fish>` commands, use descriptive
+example paths, and explain each step's output. Retain applicable regression tests
+and bundled teaching data. Identify generated caches and historical outputs before
+cleanup. Current Markdown guides describe the active workflow; archived PDFs and
+design slides provide historical context.

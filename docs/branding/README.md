@@ -14,3 +14,10 @@ radio-reflector supports. Version 3 uses brighter blue and a lighter interior wi
 
 Made with the built-in image generation tool. Earlier versions are retained
 for comparison.
+
+## Which file to use
+
+Use the standalone icon for a compact software mark and the wordmark for README
+or website headers. PNGs have transparent backgrounds. The pale fish interior
+is intentional; place the mark on a simple background. Files in `drafts/` and
+versions 1–2 are visual alternatives retained for comparison, not test results.

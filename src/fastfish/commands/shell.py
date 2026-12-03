@@ -367,6 +367,15 @@ class FishShell(cmd.Cmd):
         """save FILE: save observation paths, settings and spectrum index as a small JSON session."""
         if not arg.strip():raise ValueError('Usage: save FILE')
         dump(Path(shlex.split(arg)[0]).expanduser(),self._state());print('Session saved')
+    def do_example(self, arg):
+        """example OUTPUT_DIRECTORY: prepare and open the bundled Sun17 example."""
+        paths = shlex.split(arg)
+        if len(paths) != 1:
+            raise ValueError('Usage: example OUTPUT_DIRECTORY')
+        from fastfish.commands.example import prepare
+        session = prepare(paths[0])
+        self.do_restore(shlex.quote(str(session)))
+
     def do_restore(self,arg):
         """restore FILE: restore a saved JSON session, keeping its original run directory."""
         if len(shlex.split(arg))!=1:raise ValueError('Usage: restore FILE')

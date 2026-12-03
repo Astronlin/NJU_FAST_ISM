@@ -1,10 +1,32 @@
-# Optional CUDA calculations
+# GPU guide: optional CUDA processing
 
 GPU processing is **off by default**. The existing CPU NumPy/SciPy/cygrid route
 remains available without PyTorch installed. Enable CUDA explicitly for a new
 comparison run; preserve an earlier CPU result when assessing the difference.
 
-## Switch
+## Practical starting point
+
+Start with CPU. Enable CUDA for a separate comparison when actual stage timings
+show a benefit. A fast GPU kernel does not guarantee a faster pipeline: reads,
+transfers, process startup and the one-GPU-worker policy also affect elapsed time.
+
+| Measured IC443 pilot operation | CPU / GPU median | Interpretation |
+| --- | --- | --- |
+| Gain fit | 0.166 / 0.186 s | CPU faster in this sample |
+| Gain application | 0.139 / 0.018 s | CUDA kernel about 7.74× faster |
+| Ordered baseline fit | 0.697 / 0.266 s | About 2.62× faster per task |
+| Ordered baseline application | 0.230 / 0.033 s | About 6.92× faster per task |
+| Gridding | 0.113 / 0.197 s | CPU faster in this sample |
+
+These are bounded, matched per-task measurements, not whole-run speedups or a
+comparison with four CPU workers. Sun17's historical corrected baseline model
+uses different fitting routines. A Sun17 multiworker GPU-gain attempt failed
+during CUDA initialization; a bounded persistent-service test then showed no
+net benefit including IPC and queueing (0.333 s versus CPU 0.319 s). CPU was chosen
+for its remaining gain applications. The initialization failure's driver cause
+was not established.
+
+## 1. Turn CUDA on or off
 
 In the FISH prompt, after loading/restoring a session:
 
@@ -45,7 +67,7 @@ allocator per process; accepted values are >0 and <=0.8. It is not an OS-level
 reservation and does not constrain other applications. These advanced settings
 belong in the observation config; the terminal/Qt switch changes `gpu` only.
 
-## Requirements
+## 2. Check the data host
 
 This initial backend supports NVIDIA CUDA on the data host. It does not implement
 Apple MPS, AMD ROCm, multi-GPU splitting or distributed training. A Mac can display
@@ -64,7 +86,7 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available())"
 The first tested host used RTX 3090, PyTorch 2.4.0+cu121 and driver 550.163.01.
 The server already had this installation; no driver or environment was replaced.
 
-## What executes where
+## 3. Which calculations use CUDA
 
 | Operation | CUDA path | Work deliberately retained on CPU |
 | --- | --- | --- |
@@ -75,8 +97,8 @@ The server already had this installation; no driver or environment was replaced.
 
 The old fixed broad/local and separate corrective-run fitting routines retain
 CPU fitting. GPU acceleration of baseline fitting targets the current ordered
-component interface, not every historical estimator. Enable ordered components
-for that path. The historical corrective comparisons and completed products have
+component interface, not every historical estimator. Use the ordered-component interface for that path only when it is the intended
+scientific model. The historical corrective comparisons and completed products have
 not been changed or rerun.
 
 No RFI thresholds, protected H I range, component ranges, iteration count, gain
@@ -85,7 +107,7 @@ The GPU gridding backend matches the current circular Gaussian: **1.5 arcmin
 FWHM**, strict **3-sigma support**, evaluation at WCS pixel centres and unit
 sample weights. It is not a new beam correction or destriping method.
 
-## Memory, scheduling and failure behavior
+## 4. Memory and worker limits
 
 - GPU calibration, baseline, resampling and gridding tasks are initially limited
   to **one active worker per device per FISH scheduler**, even if the CPU maximum
@@ -99,14 +121,15 @@ sample weights. It is not a new beam correction or destriping method.
   streams at most 256 input rows per sparse accumulation. The allocator is capped
   at half of total GPU memory by default, with additional headroom checks.
 - If memory cannot accommodate a native chunk or even one grid channel, the task
-  fails explicitly. Lower chunk_rows/grid_channel_block or use CPU. There is no
+  fails explicitly. For a new run, choose smaller `chunk_rows` / `grid_channel_block`
+  values or use CPU, recording the settings and preserving the failed run. There is no
   silent change in science settings or CPU recomputation after CUDA failure.
 - Numerical work uses **float64**, without gradients or TF32 matrix products.
   Final stored tables/cubes remain float32. Floating-point summation order differs
   from CPU, so bitwise identity is not promised. GPU's true-sphere accumulation
   uses float64 sums; cygrid's current input/output path uses float32 accumulation.
 
-## Provenance and validation
+## 5. Check results and provenance
 
 CPU/GPU mode is included in stage fingerprints; paths for the modes do not
 collide. Stage summaries record the requested backend/device/runtime. GPU cube
@@ -114,13 +137,25 @@ headers contain GPU=true and COMPUTE=TORCH-CUDA-FP64. Do not reuse a CPU stage b
 renaming its folder to a GPU fingerprint. If a compatible upstream checkpoint is
 missing, run the dependency requested by FISH with the current settings.
 
-Keep `--validate` for a GPU cube. The direct reference remains **CPU cygrid**, not
+Keep `--validate` for a GPU cube. Validation tests sampled channels, rather than
+establishing correctness of every channel. Investigations of the IC443/Sun17
+comparisons found that cygrid spatial indexing could omit samples inside the
+Gaussian support. Direct-versus-merged agreement alone can miss a shared backend
+error. For a backend comparison, also verify sampled channels against independent
+spherical-distance sums. A trial exact-CPU backend used in those comparisons is
+not installed as this package's default gridding implementation.
+
+Keep the recorded numerical tolerance and inspect a failed check before choosing
+a correction. The original failed validation and any subsequent reassessment are
+separate provenance records.
+
+For the packaged workflow, the direct reference remains **CPU cygrid**, not
 another call to the CUDA implementation. It checks sampled channels, coverage,
 RFI fractions and unavailable baseline diagnostics. This arithmetic check does
 not establish astronomical baseline truth, absolute calibration or freedom from
 RFI. Preserve and inspect spectra and maps as usual.
 
-## Measured first checks and limitations
+## 6. Numerical checks
 
 Initial bounded tests used 16 real Sun17_A_01/M01 spectra with 65,536 channels:
 

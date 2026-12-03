@@ -1,0 +1,4 @@
+
+# Generated documents and raster assets are binary.
+*.pdf binary
+*.png binary

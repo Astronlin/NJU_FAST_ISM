@@ -1,10 +1,16 @@
-# Source layout
+# Developer guide: read and modify FISH
+
+Start here when you want to understand an implementation or make a code change.
+For operation commands, use the [user guide](../docs/user_guide_zh.md).
+Read the module map, follow one spectrum through the execution flow, then use
+“Where to make common changes” to find the relevant files.
 
 `fastfish` is divided by responsibility. The installed `fish`, `fish-viewer`,
 `fastfish`, and `fastfish-interactive` commands remain the public entry points.
 
 | Directory | Responsibility |
 | --- | --- |
+| `fastfish/acceleration/` | Optional CUDA runtime, spectral numerics and gridding. |
 | `fastfish/commands/` | The CLASS-like shell and command-line preparation tools. |
 | `fastfish/viewer/` | Qt/web interfaces, display helpers and the persistent preview worker. |
 | `fastfish/processing/` | Shared preview/batch execution, spectral resampling and cube production. |
@@ -236,11 +242,10 @@ version and describe changed behavior, validation and remaining limitations.
 
 ## Runnable minimal calibration example
 
-See [examples/minimal_calibration/README.md](../examples/minimal_calibration/README.md) for the bundled real Sun17_A_01/M01 extract, readable runner and step-by-step notebook. It calls production calibration functions and checks numerical repeatability against an original-input calculation. The example is included in the source distribution; it is not installed into the Python wheel.
+The [real-data example](../examples/minimal_calibration/README.md) provides the
+Sun17_A_01/M01 inputs and README commands for the four spectral
+stages. The example is included in the source distribution.
 
-
-The minimal Sun17 example includes `prepare_viewer.py` for portable sessions and
-`run_workflow.py` for the normal four-stage run/wait sequence through resampling.
 Its `reference_context_max_rows` limit is enforced by parameter validation and
 reference reads. `omit_gridding` blocks only cube launch, omits cube commands from
 the Qt command dialog/terminal guide, and labels cube status omitted. Older
@@ -264,7 +269,7 @@ The scheduler caps CUDA numerical stages at one worker, preserving host-memory
 admission. Keep the nonlinear period optimizer, masks, robust iteration counts,
 local application windows, kernel and output conventions consistent with CPU.
 Do not turn off independent CPU direct gridding validation when changing CUDA
-code. See ../GPU.md for the test evidence and hardware limitations.
+code. See [GPU guide](../docs/gpu.md) for the test evidence and hardware limitations.
 
 
 ## Raw PSRFITS batch entry
@@ -278,3 +283,8 @@ The wrapper rejects the legacy extractor's unsupported 4k+2 subintegration tail
 rather than altering its grouping silently. Test directory creation from scratch,
 2/4-polarization legacy equality, odd tails, ambiguous names and changed inputs
 with `python -m unittest discover -s tests -p test_cal_extract_batch.py -v`.
+
+## Regression tests
+
+See [tests/README.md](../tests/README.md) for the purpose and requirements of the
+maintained tests. Test age alone does not establish that a regression is obsolete.
