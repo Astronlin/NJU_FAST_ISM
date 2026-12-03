@@ -132,7 +132,7 @@ class Worker(QtCore.QThread):
 
 class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
     def __init__(self,command,view='baseline',has_session=True):
-        super().__init__();self.setWindowTitle('FISH · native spectral workspace');self.resize(1100,750);self.state=None;self.data=None;self.masks=[];self.last_stage=None;self.footprint_layout=False;self.region_preview_data=None;self.render_cache=OrderedDict();self.render_cache_bytes=0;self.grid_orders={};self.mask_signature=None;self.pending_request=None;self.data_view=None;self.syncing_spectrum_x=False;self.closing=False
+        super().__init__();self.setWindowTitle('FISH · native spectral workspace');self.resize(1100,750);self.state=None;self.data=None;self.masks=[];self.last_stage=None;self.plot_layout="split";self.region_preview_data=None;self.render_cache=OrderedDict();self.render_cache_bytes=0;self.grid_orders={};self.mask_signature=None;self.pending_request=None;self.data_view=None;self.syncing_spectrum_x=False;self.closing=False
         self.scan_curves={};self.scan_names=[];self.scan_groups=None;self.scan_legend=None
         self.workflow_dialog = None
         self.visible_session_path = None
@@ -147,7 +147,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.pol=QtWidgets.QComboBox();self.pol.addItems(['AA','BB','Mean']);self.pol.currentTextChanged.connect(lambda _:self.draw());bar.addWidget(self.pol)
         self.display_tools=WrapRow();bar=self.display_tools.row;toolbar_layout.addWidget(self.display_tools);self.display_tools.hide()
         bar.addWidget(QtWidgets.QLabel('Style'));self.spectrum_style=QtWidgets.QComboBox();self.spectrum_style.addItems(['Centered steps','Lines']);self.spectrum_style.currentTextChanged.connect(lambda _:self.draw());bar.addWidget(self.spectrum_style)
-        bar.addWidget(QtWidgets.QLabel('Display bin (ch)'));self.display_bin=QtWidgets.QSpinBox();self.display_bin.setRange(1,512);self.display_bin.setValue(32);self.display_bin.valueChanged.connect(lambda _:self.draw());bar.addWidget(self.display_bin)
+        self.display_bin_label=QtWidgets.QLabel('Display bin (ch)');bar.addWidget(self.display_bin_label);self.display_bin=QtWidgets.QSpinBox();self.display_bin.setRange(1,512);self.display_bin.setValue(32);self.display_bin.valueChanged.connect(lambda _:self.draw());bar.addWidget(self.display_bin)
         image_button=QtWidgets.QPushButton('Load 2D FITS');image_button.clicked.connect(self.load_image);bar.addWidget(image_button)
         self.image_visible=QtWidgets.QCheckBox('Show image');self.image_visible.setChecked(True);self.image_visible.toggled.connect(lambda on:self.sky_image.setVisible(on));bar.addWidget(self.image_visible)
         self.theme=QtWidgets.QComboBox();self.theme.addItems(['White / black','Black / white']);bar.addWidget(self.theme)
@@ -262,7 +262,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
     def sync_spectrum_x(self,target,limits):
         # Sync the numerical range exactly. ViewBox.setXLink aligns scene pixels
         # and can introduce a small range mismatch when axis widths differ.
-        if self.syncing_spectrum_x:return
+        if self.syncing_spectrum_x or self.plot_layout != "split":return
         self.syncing_spectrum_x=True
         try:target.setXRange(float(limits[0]),float(limits[1]),padding=0)
         finally:self.syncing_spectrum_x=False
@@ -277,22 +277,36 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         if not reference:
             for marker in self.reference_markers:
                 marker.hide()
-        footprint=self.stage.currentText()=='Footprint'
-        if footprint!=self.footprint_layout:
-            self.graph.ci.removeItem(self.map)
-            if footprint:
-                self.graph.ci.removeItem(self.top);self.graph.ci.removeItem(self.bottom);self.graph.ci.addItem(self.map,row=0,col=0,rowspan=2,colspan=2)
-            else:
-                self.graph.ci.addItem(self.map,row=0,col=0,rowspan=2);self.graph.ci.addItem(self.top,row=0,col=1);self.graph.ci.addItem(self.bottom,row=1,col=1)
-            self.footprint_layout=footprint
-        self.top.setVisible(not footprint);self.bottom.setVisible(not footprint);self.roi.setVisible(not footprint and self.region_shape=='rectangle')
-        if self.polygon_roi is not None:self.polygon_roi.setVisible(not footprint and self.region_shape=='polygon')
-        self.plot_title(self.map,'Pointing footprint');self.map.setToolTip('Click a pointing to inspect its spectrum. Zoom for more markers.')
-        self.region_button.setVisible(self.stage.currentText()=='Table')
-        self.baseline_zoom_button.setVisible(self.stage.currentText() in ('Baseline','Apply calibration','Table'))
+        stage = self.stage.currentText()
+        footprint = stage == 'Footprint'
+        table = stage == 'Table'
+        layout = 'footprint' if footprint else 'table' if table else 'split'
+        if layout != self.plot_layout:
+            self.plot_layout = layout
+            for plot in (self.map, self.top, self.bottom):
+                if plot in self.graph.ci.items:
+                    self.graph.ci.removeItem(plot)
+            self.graph.ci.addItem(self.map, row=0, col=0, rowspan=2, colspan=2 if footprint else 1)
+            if layout == 'split':
+                self.graph.ci.addItem(self.top, row=0, col=1)
+            if not footprint:
+                self.graph.ci.addItem(self.bottom, row=1 if layout == 'split' else 0,
+                                      col=1, rowspan=1 if layout == 'split' else 2)
+        self.top.setVisible(layout == 'split')
+        self.bottom.setVisible(not footprint)
+        self.roi.setVisible(table and self.region_shape == 'rectangle')
+        if self.polygon_roi is not None:
+            self.polygon_roi.setVisible(table and self.region_shape == 'polygon')
+        self.plot_title(self.map, 'Pointing footprint')
+        self.map.setToolTip('Click a pointing to inspect its spectrum. Zoom for more markers.')
+        self.region_button.setVisible(table)
+        self.baseline_zoom_button.setVisible(stage in ('Baseline', 'Apply calibration'))
+        self.pol.setVisible(not table)
         self.pol.setEnabled(not footprint)
-        spectrum = not footprint and self.stage.currentText()!='Tsys calibration'
+        spectrum = not footprint and not reference
         self.spectrum_style.setEnabled(spectrum)
+        self.display_bin_label.setVisible(not table)
+        self.display_bin.setVisible(not table)
         self.display_bin.setEnabled(spectrum)
         self.update_guidance()
         if not footprint and hasattr(self,'ra') and self.data_view!=self.stage.currentText():self.fetch('point')
@@ -340,7 +354,10 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.update_selection_info();self.update_notice()
         if 'region_mean' in d:
             self.region_preview_data=d
-            o=np.argsort(d['region_velocity']);self.set_spectrum(self.corrected,d['region_velocity'][o],d['region_mean'][o]);self.plot_title(self.bottom,'Region preview · {} of {} spectra (chunk-sampled)'.format(self.state['region_used'],self.state['region_total']));self.statusBar().showMessage('Region mean only; no gridding or science products written');return
+            if self.stage.currentText() == 'Table' and self.data_view == 'Table':
+                self.draw()
+                self.statusBar().showMessage('Region mean preview')
+            return
         if 'velocity' in d or 'reference_time' in d:self.region_preview_data=None
         if 'ra' in d:
             self.roi.setPos([float(np.median(d['ra'])),float(np.median(d['dec']))]);
@@ -359,7 +376,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         if self.data_view is None:self.data_view=self.stage.currentText()
         if self.data_view==self.stage.currentText():self.draw()
         self.update_notice()
-        count=len(d.get('velocity',d.get('reference_time',[])));self.statusBar().showMessage('Spectrum {} · {} samples · revision {} · display changes use local arrays'.format(self.state['index'],count,self.state['revision']))
+        count=len(d.get('output_velocity',d.get('velocity',d.get('reference_time',[]))));self.statusBar().showMessage('Spectrum {} · {} samples · revision {} · display changes use local arrays'.format(self.state['index'],count,self.state['revision']))
     def full_footprint(self):
         if not hasattr(self,'ra'):return
         good=np.isfinite(self.ra)&np.isfinite(self.dec)
@@ -416,8 +433,8 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         if event.button()==QtCore.Qt.LeftButton and self.state and self.map.sceneBoundingRect().contains(event.scenePos()):
             p=self.map.vb.mapSceneToView(event.scenePos());dist=((self.ra-p.x())*np.cos(np.deg2rad(p.y())))**2+(self.dec-p.y())**2;self.fetch('point',dict(index=int(np.argmin(dist))))
     def select_region(self,shape):
-        if self.stage.currentText()=='Footprint':
-            self.statusBar().showMessage('Choose a processing view to select a spectrum-mean region');return
+        if self.stage.currentText()!='Table':
+            self.statusBar().showMessage('Open Table to select a region for a mean spectrum');return
         self.map.vb.cancel_zoom()
         (x0,x1),(y0,y1)=self.map.vb.viewRange()
         dx=(x1-x0)/4;dy=(y1-y0)/4;cx=(x0+x1)/2;cy=(y0+y1)/2
@@ -432,7 +449,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
             self.map.addItem(self.polygon_roi)
         self.statusBar().showMessage(shape.title()+' selection: drag handles to reshape, then Preview region mean. Polygon edges can add vertices.')
     def region_mean(self):
-        if self.stage.currentText()=='Footprint':self.statusBar().showMessage('Choose Table to preview calibrated region means');return
+        if self.stage.currentText()!='Table':self.statusBar().showMessage('Choose Table to preview calibrated region means');return
         if self.worker.isRunning():return
         if self.region_shape is None:self.statusBar().showMessage('Put the cursor over the map and press R or P to select a region');return
         if self.region_shape=='polygon':
@@ -467,8 +484,8 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         edges=np.empty(len(x)+1);edges[1:-1]=(x[:-1]+x[1:])/2;edges[0]=x[0]-(x[1]-x[0])/2;edges[-1]=x[-1]+(x[-1]-x[-2])/2
         starts=np.arange(0,len(x),n)
         return np.r_[edges[starts],edges[-1]],values,'center'
-    def set_spectrum(self,curve,x,y):
-        xx,yy,mode=self.spectrum_values(x,y)
+    def set_spectrum(self,curve,x,y,bin_width=None):
+        xx,yy,mode=self.spectrum_values(x,y,bin_width)
         # Older PyQtGraph versions do not preserve N+1 step edges through
         # PlotDataItem's clipping/peak-downsampling. Use the explicit display
         # bins for steps; native mode is bounded by one spectrum's channels.
@@ -498,7 +515,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
             else:
                 total=self.choose(d['broad'])[order]+self.choose(d['local'])[order]
                 result['model']=self.display_values(xs,total)
-            if s in ('Baseline','Table') and 'component_models' in d:
+            if s=='Baseline' and 'component_models' in d:
                 specs=self.state['params'].get('baseline_components',[])
                 for i,model in enumerate(d['component_models']):
                     spec=specs[i];name=str(i+1)+': '+('polynomial n='+str(spec['degree']) if spec['function']=='polynomial' else 'sin/cos')
@@ -506,11 +523,8 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
                     if window is not None:
                         values=values.copy();values[(xs<window[0])|(xs>window[1])]=np.nan
                     result['components'].append((name,self.display_values(xs,values)))
-            if s=='Table':
-                if 'output_velocity' not in self.grid_orders:self.grid_orders['output_velocity']=np.argsort(d['output_velocity'])
-                order2=self.grid_orders['output_velocity'];x2=d['output_velocity'][order2];y2=d['output'][order2]
-            else:x2=xs;y2=self.choose(d['pol'] if s=='Apply calibration' else d['residual'])[order]
-            result['corrected']=self.spectrum_values(x2,y2,bin_width=1 if s=='Table' else None)
+            corrected = self.choose(d['pol'] if s=='Apply calibration' else d['residual'])[order]
+            result['corrected'] = self.spectrum_values(xs, corrected)
         arrays=[]
         for name in ('observed','model','corrected'):arrays.extend(a for a in result[name] if isinstance(a,np.ndarray))
         for _,pair in result['components']:arrays.extend(pair)
@@ -575,14 +589,44 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
                                    max(mjd, float(np.max(times))) + half_pad, padding=.03)
         return f' · SCI MJD {mjd:.8f}'
 
+    def draw_table(self, new_stage):
+        data = self.region_preview_data
+        if data is None:
+            velocity, spectrum = self.data['output_velocity'], self.data['output']
+            params = self.state['params']
+            method = (f"Gaussian FWHM {params['n_g']:g} native ch" if params['spectral_mode'] == 'gaussian'
+                      else f"Rebin ×{params['n_b']}")
+            spacing = abs(float(velocity[-1] - velocity[0])) / (len(velocity) - 1)
+            title = f'AA/BB mean · {method} · {len(velocity):,} channels · Δv {spacing:.4g} km/s'
+        else:
+            velocity, spectrum = data['region_velocity'], data['region_mean']
+            title = f"Region mean · {self.state['region_used']} of {self.state['region_total']} spectra"
+        order = np.argsort(velocity)
+        self.set_spectrum(self.corrected, velocity[order], spectrum[order], bin_width=1)
+        self.bottom.setLabel('left', 'Temperature', units='K')
+        self.bottom.setLabel('bottom', 'LSRK velocity', units='km/s')
+        self.plot_title(self.bottom, title)
+        for sample, label in self.bottom.legend.items:
+            if sample.item is self.corrected:
+                label.setText('Resampled (K)')
+        if new_stage:
+            self.bottom.enableAutoRange(axis='y')
+            self.bottom.setXRange(float(velocity[order[0]]), float(velocity[order[-1]]), padding=.02)
+
     def draw(self):
         if self.data is None or self.stage.currentText()=='Footprint' or self.data_view!=self.stage.currentText():return
-        if self.region_preview_data is not None:
-            r=self.region_preview_data;o=np.argsort(r['region_velocity']);self.set_spectrum(self.corrected,r['region_velocity'][o],r['region_mean'][o]);return
         d=self.data;s=self.stage.currentText()
         if s=='Apply calibration' and 'raw_pol' not in d:self.error('Reopen the viewer to load raw SCI counts from the updated worker');return
         new_stage=s!=self.last_stage
-        if new_stage:self.top.enableAutoRange();self.bottom.enableAutoRange(axis='y');self.last_stage=s
+        if new_stage:
+            self.last_stage = s
+        if s == 'Table':
+            self.draw_table(new_stage)
+            self.marker.setData([self.ra[self.state['index']]], [self.dec[self.state['index']]])
+            return
+        if new_stage:
+            self.top.enableAutoRange()
+            self.bottom.enableAutoRange(axis='y')
         prepared=self.prepared_draw();reference=prepared['reference'];self.update_masks(reference)
         label='MJD' if reference else 'LSRK velocity';units=None if reference else 'km/s'
         top_title = ('Tpsr · raw / smoothed' if reference else 'Raw SCI counts · '+self.pol.currentText()
@@ -601,7 +645,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         for sample,label_item in self.top.legend.items:
             if sample.item is self.curves[1]:
                 sample.setVisible(s!='Apply calibration');label_item.setVisible(s!='Apply calibration');label_item.setText('Smoothed Tpsr' if reference else 'Total baseline')
-        self.top.setToolTip('Band medians are diagnostic summaries; Tpsr smoothing is per frequency channel.' if reference else period_warning(self.state.get('fit_report',{})) if s in ('Baseline','Table') else '')
+        self.top.setToolTip('Band medians are diagnostic summaries; Tpsr smoothing is per frequency channel.' if reference else period_warning(self.state.get('fit_report',{})) if s=='Baseline' else '')
         # Retain graphics and legend entries when switching point or style.
         for i,(name,pair) in enumerate(prepared['components']):
             if i==len(self.component_curves):
@@ -616,22 +660,12 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
             for sample,label_item in self.top.legend.items:
                 if sample.item is curve:sample.hide();label_item.hide()
         self.set_prepared_spectrum(self.corrected,prepared['corrected'])
-        if new_stage and s=='Table':
-            output=d['output_velocity'];self.top.setXRange(float(np.min(output)),float(np.max(output)),padding=.02)
         self.top.setLabel('bottom',label,units=units);self.bottom.setLabel('bottom',label,units=units)
-        if s == 'Table':
-            velocity = d['output_velocity']
-            spacing = abs(float(velocity[-1] - velocity[0])) / (len(velocity) - 1)
-            params = self.state['params']
-            method = (f"Gaussian FWHM {params['n_g']:g} native ch" if params['spectral_mode'] == 'gaussian'
-                      else f"Rebin ×{params['n_b']}")
-            title = f'{method} · {len(velocity):,} channels · Δv {spacing:.4g} km/s'
-        else:
-            title = ('Calibrated temperature · '+self.pol.currentText() if s=='Apply calibration'
-                     else 'Smoothed Tpsr' if reference else 'Baseline-subtracted spectrum')
+        title = ('Calibrated temperature · '+self.pol.currentText() if s=='Apply calibration'
+                 else 'Smoothed Tpsr' if reference else 'Baseline-subtracted spectrum')
         self.plot_title(self.bottom, title)
         self.marker.setData([self.ra[self.state['index']]],[self.dec[self.state['index']]])
-        if s in ('Baseline','Table') and self.state.get('fit_report',{}).get('at_search_boundary'):self.plot_title(self.top,self.top.titleLabel.text+' · period at limit')
+        if s=='Baseline' and self.state.get('fit_report',{}).get('at_search_boundary'):self.plot_title(self.top,self.top.titleLabel.text+' · period at limit')
     def closeEvent(self,event):
         if self.workflow_dialog is not None and self.workflow_dialog.worker.isRunning():
             self.statusBar().showMessage('Wait for the current workflow request before closing.')

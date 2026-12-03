@@ -130,7 +130,7 @@ fish-viewer --remote USER@HOST \
 | Tsys calibration | CAL 导出的温度参考及其时间变化，竖线标记当前选中 SCI 积分的中点 MJD |
 | Apply calibration | 上图原始 SCI 计数，下图标定后的 K 温度 |
 | Baseline | 基线分量、总模型、残差和拟合排除区 |
-| Table | 下图逐通道显示重采样结果，标题标注方法、输出通道数和速度间距 |
+| Table | 逐通道显示重采样后的 AA/BB 平均谱，标题标注方法、输出通道数和速度间距 |
 
 选位置或用 Previous/Next 切换光谱；分别检查 AA、BB。
 处理参数集中在 **Processing workflow**。在右边点击 **Apply settings** 会保存参数并刷新左边的图。完成检查后，在右边点击对应的运行按钮保存批处理结果。

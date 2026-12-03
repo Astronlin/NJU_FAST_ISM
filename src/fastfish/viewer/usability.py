@@ -11,7 +11,7 @@ GUIDANCE={
     'Tsys calibration':'Click a pointing to inspect the temperature reference. Adjust smoothing in Processing workflow.',
     'Apply calibration':'Compare raw counts above with calibrated temperature below. Inspect AA and BB separately.',
     'Baseline':'Inspect the model, masks and residuals. Edit fit components in Processing workflow.',
-    'Table':'Inspect the resampled spectrum. R/P selects a region for a preview mean.',
+    'Table':'Inspect the resampled AA/BB mean. R/P selects a region for a preview mean.',
 }
 COMMANDS=['tsyscal run','wait','applycal run','wait','baseline run','wait','table run','wait','xy_map run --validate','wait','status']
 
@@ -29,7 +29,7 @@ class UsabilityMixin:
         self.notice_text=QtWidgets.QLabel();self.notice_text.setWordWrap(True);notice_row.addWidget(self.notice_text,1)
         self.fit_details_button=QtWidgets.QPushButton('Details…');self.fit_details_button.clicked.connect(self.show_fit_details);notice_row.addWidget(self.fit_details_button)
         toolbar_layout.addWidget(self.notice);self.notice.hide()
-        self.display_bin.setToolTip('Average channels for display. The lower Table plot shows each output channel.')
+        self.display_bin.setToolTip('Average channels for display in the native spectrum views.')
         self.busy_label=QtWidgets.QLabel();self.statusBar().addPermanentWidget(self.busy_label)
         self.busy_bar=QtWidgets.QProgressBar();self.busy_bar.setRange(0,0);self.busy_bar.setFixedWidth(85);self.busy_bar.hide();self.statusBar().addPermanentWidget(self.busy_bar)
         self.busy_timer=QtCore.QTimer(self);self.busy_timer.setInterval(1000);self.busy_timer.timeout.connect(self.update_busy)
@@ -58,7 +58,7 @@ class UsabilityMixin:
     def resizeEvent(self,event):
         super().resizeEvent(event)
         if hasattr(self,'graph'):
-            self.graph.ci.layout.setColumnMaximumWidth(0,16777215 if self.footprint_layout else max(230,self.graph.width()*.37))
+            self.graph.ci.layout.setColumnMaximumWidth(0,16777215 if self.plot_layout == 'footprint' else max(230,self.graph.width()*.37))
 
     def update_selection_info(self):
         if self.state is None:return
@@ -119,8 +119,12 @@ class UsabilityMixin:
     def show_plot_ranges(self):
         if self.stage.currentText()=='Footprint':self.error('Open a spectrum view to set its plot ranges.');return
         dialog=QtWidgets.QDialog(self);dialog.setWindowTitle('Spectrum display ranges');layout=QtWidgets.QFormLayout(dialog);fields=[]
-        reference=self.stage.currentText()=='Tsys calibration'
-        ranges=[('Time (MJD)' if reference else 'Velocity (km/s)',self.top.vb.viewRange()[0]),('Upper spectrum Y',self.top.vb.viewRange()[1]),('Lower spectrum Y',self.bottom.vb.viewRange()[1])]
+        stage = self.stage.currentText()
+        plots = [self.bottom] if stage == 'Table' else [self.top, self.bottom]
+        x_label = 'Time (MJD)' if stage == 'Tsys calibration' else 'Velocity (km/s)'
+        y_labels = ['Spectrum Y'] if stage == 'Table' else ['Upper spectrum Y', 'Lower spectrum Y']
+        ranges = [(x_label, plots[0].vb.viewRange()[0])]
+        ranges.extend((label, plot.vb.viewRange()[1]) for label, plot in zip(y_labels, plots))
         for label,limits in ranges:
             row=QtWidgets.QWidget();bar=QtWidgets.QHBoxLayout(row);bar.setContentsMargins(0,0,0,0);pair=[]
             for value in limits:
@@ -134,7 +138,11 @@ class UsabilityMixin:
                 limits=[[float(w.text()) for w in pair] for pair in fields]
                 if any(not np.isfinite(pair).all() or pair[0]>=pair[1] for pair in limits):raise ValueError()
             except ValueError:error.setText('Enter finite numbers with minimum < maximum for each range.');return
-            for plot in (self.top,self.bottom):plot.vb.remember_view()
-            self.top.setXRange(*limits[0],padding=0);self.top.setYRange(*limits[1],padding=0);self.bottom.setYRange(*limits[2],padding=0);error.setText('Display ranges applied. B restores the previous view.')
+            for plot in plots:
+                plot.vb.remember_view()
+            plots[0].setXRange(*limits[0], padding=0)
+            for plot, y_limits in zip(plots, limits[1:]):
+                plot.setYRange(*y_limits, padding=0)
+            error.setText('Display ranges applied. B restores the previous view.')
         buttons.button(QtWidgets.QDialogButtonBox.Apply).clicked.connect(apply)
         self.info_dialogs.append(dialog);dialog.finished.connect(lambda _:self.info_dialogs.remove(dialog) if dialog in self.info_dialogs else None);dialog.show()
