@@ -4,8 +4,7 @@ import hashlib
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 from scipy.interpolate import interp1d
-from astropy.time import Time
-import astropy.units as u
+from fastfish.pointing.telemetry import telemetry_cache  # historical import path
 from fastfish.io.fits_stream import fixed_table
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -73,30 +72,3 @@ def reference_data(path, tmin, tmax, science_freq, verify=False, n_t=10):
 def reference_slice(path, tmin, tmax, science_freq, verify=False, n_t=10):
     pack=reference_data(path,tmin,tmax,science_freq,verify=verify,n_t=n_t)
     return interp1d(pack["mjd"],pack["smoothed"],axis=0,bounds_error=True),pack["frequency_ghz"],pack["info"]
-
-
-def telemetry_cache(scan, sheet, tmin, tmax, cache_dir):
-    from openpyxl import load_workbook
-    out=Path(cache_dir)/(scan+'.npz');out.parent.mkdir(parents=True,exist_ok=True)
-    lower=(Time(tmin,format='mjd')+8*u.hr-5*u.s).iso
-    upper=(Time(tmax,format='mjd')+8*u.hr+5*u.s).iso
-    keys=['SysTime','SDP_PhaPos_X','SDP_PhaPos_Y','SDP_PhaPos_Z','SDP_AngleM']
-    book=load_workbook(sheet,read_only=True,data_only=True)
-    try:
-        rows=book.active.iter_rows(values_only=True);head=next(rows)
-        columns=[head.index(k) for k in keys];data={k:[] for k in keys}
-        for row in rows:
-            if row[columns[0]] is None:continue
-            value=str(row[columns[0]]).replace('T',' ')
-            if value<lower:continue
-            if value>upper:break
-            for k,i in zip(keys,columns):data[k].append(value if k=='SysTime' else row[i])
-    finally:book.close()
-    if len(data['SysTime'])<2:raise ValueError('No matching telemetry: '+scan)
-    arrays={k:np.asarray(v,dtype=str if k=='SysTime' else float) for k,v in data.items()}
-    np.savez_compressed(out,**arrays)
-    print('TELEMETRY',scan,len(data['SysTime']),flush=True)
-    return {'path':str(out),'rows':len(data['SysTime']),'sha256':sha(out),'source':str(sheet),
-            'source_bytes':Path(sheet).stat().st_size,'system_time_first_last':[data['SysTime'][0],data['SysTime'][-1]]}
-
-

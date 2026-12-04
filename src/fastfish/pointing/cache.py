@@ -32,22 +32,25 @@ def candidate(project,scan,beam,entry,common):
 
 
 def lookup(cache):
-    locations=[(cache['path'],cache['manifest'])]
-    for path,manifest in locations:
-        try:
-            p=Path(path);record=json.loads(Path(manifest).read_text())
-            if record['signature']!=cache['signature'] or digest(p)!=record['sha256']:continue
-            rows=cache['signature']['science']['metadata']['rows']
-            if not isinstance(record['kept'],int) or not 0<=record['kept']<=rows or record['excluded']!=rows-record['kept']:continue
-            if path!=cache['path']:
-                # Keep the old file valid for existing sessions; promote only verified data.
-                publish(cache,p,record['kept'],record['excluded']);p=Path(cache['path'])
-            return dict(coordinates=str(p),kept=record['kept'],excluded=record['excluded'],cached=True,peak_rss_kib=0)
-        except (OSError,ValueError,KeyError):continue
-    return None
+    try:
+        path = Path(cache['path'])
+        record = json.loads(Path(cache['manifest']).read_text())
+        if record['signature'] != cache['signature'] or digest(path) != record['sha256']:
+            return None
+        rows = cache['signature']['science']['metadata']['rows']
+        kept, excluded = record['kept'], record['excluded']
+        model = record['pointing_model']
+        if not isinstance(kept, int) or not 0 <= kept <= rows or excluded != rows-kept:
+            return None
+        if model not in ('cabin_pose', 'tangent_plane'):
+            return None
+        return dict(coordinates=str(path), kept=kept, excluded=excluded,
+                    pointing_model=model, cached=True, peak_rss_kib=0)
+    except (OSError, ValueError, KeyError):
+        return None
 
 
-def publish(cache,source,kept,excluded):
+def publish(cache,source,kept,excluded,pointing_model):
     import shutil
     path=Path(cache['path']);path.parent.mkdir(parents=True,exist_ok=True)
     fd,temp=tempfile.mkstemp(prefix='.coordinates-',dir=str(path.parent));os.close(fd)
@@ -55,7 +58,7 @@ def publish(cache,source,kept,excluded):
         shutil.copyfile(source,temp);checksum=digest(temp);os.replace(temp,str(path))
     finally:
         if os.path.exists(temp):os.unlink(temp)
-    manifest=dict(signature=cache['signature'],sha256=checksum,kept=kept,excluded=excluded)
+    manifest=dict(signature=cache['signature'],sha256=checksum,kept=kept,excluded=excluded,pointing_model=pointing_model)
     fd,temp=tempfile.mkstemp(prefix='.manifest-',dir=str(path.parent))
     try:
         with os.fdopen(fd,'w') as f:json.dump(manifest,f,sort_keys=True)

@@ -11,6 +11,7 @@ prompt or the Qt **Processing workflow**. The workflow shows the equivalent
 commands alongside its settings.
 
 [GitHub](https://github.com/Astronlin/NJU_FAST_ISM) ·
+[Releases](https://github.com/Astronlin/NJU_FAST_ISM/releases) ·
 [中文操作指南](docs/user_guide_zh.md) ·
 [Online quick start](https://astronlin.github.io/tutorials/fish-calibration/)
 

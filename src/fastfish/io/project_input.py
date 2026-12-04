@@ -56,13 +56,15 @@ def _pointing_init():
     initialize_earth_orientation()
 
 def _pointing_file(task):
-    from fastfish.pointing.coordinates import reconstruct_pointing
+    from fastfish.pointing.coordinates import reconstruct_pointing, pointing_model
     import pandas as pd
     scan,beam,path,table_path,out,cache,time_reference=task
     if scan not in _POINTING_TABLES:
         with np.load(table_path) as z:_POINTING_TABLES[scan]=pd.DataFrame({k:z[k] for k in z.files})
     entry,t=spectral_metadata(path,read_times=True,time_reference=time_reference)
-    ra,dec=reconstruct_pointing(t,_POINTING_TABLES[scan],beam=int(beam[1:]));ids=np.flatnonzero(np.isfinite(ra)&np.isfinite(dec))
+    telemetry = _POINTING_TABLES[scan]
+    model = pointing_model(telemetry.keys())
+    ra,dec=reconstruct_pointing(t,telemetry,beam=int(beam[1:]));ids=np.flatnonzero(np.isfinite(ra)&np.isfinite(dec))
     if len(ids):
         # Publish directly to the one project cache; no second session coordinate copy.
         import tempfile,os
@@ -70,13 +72,13 @@ def _pointing_file(task):
         folder=Path(cache['path']).parent;folder.mkdir(parents=True,exist_ok=True)
         fd,temp=tempfile.mkstemp(prefix='.pending-',suffix='.npz',dir=str(folder));os.close(fd)
         try:
-            np.savez_compressed(temp,ids=ids,mjd=t[ids],ra=ra[ids],dec=dec[ids],doppler_pending=np.array(True),time_reference=np.array('midpoint'),raw_time_reference=np.array(time_reference))
-            publish(cache,temp,len(ids),len(t)-len(ids))
+            np.savez_compressed(temp,ids=ids,mjd=t[ids],ra=ra[ids],dec=dec[ids],doppler_pending=np.array(True),time_reference=np.array('midpoint'),raw_time_reference=np.array(time_reference),pointing_model=np.array(model))
+            publish(cache,temp,len(ids),len(t)-len(ids),model)
         finally:
             if os.path.exists(temp):os.unlink(temp)
         out=cache['path']
     import resource
-    return dict(entry=entry,coordinates=str(out),kept=len(ids),excluded=len(t)-len(ids),peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return dict(entry=entry,coordinates=str(out),kept=len(ids),excluded=len(t)-len(ids),pointing_model=model,peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 
 
 def _ordered_results(pool,tasks,workers):
@@ -108,9 +110,7 @@ def _pointing_unlocked(config_path,metadata_path,root,workers=None):
     started=time.perf_counter()
     from astropy.table import Table
     from astropy.utils import iers
-    import pandas as pd
     from fastfish.pointing.telemetry import telemetry_cache
-    from fastfish.pointing.coordinates import reconstruct_pointing
     from fastfish.processing.preview import output_grid
     from fastfish.rfi.catalog import load_catalog
     from astropy.time import Time
@@ -161,15 +161,20 @@ def _pointing_unlocked(config_path,metadata_path,root,workers=None):
                 else:os.environ[k]=v
     by_index=dict(cached);by_index.update(zip(missing,computed));results=[by_index[i] for i in range(len(ordered))]
     position=0
+    models = {}
     for item in items:
         contexts=[]
         for path in item['files']:
             result=results[position];position+=1;excluded+=result['excluded']
             if not result['kept']:continue
+            models[item['scan']] = result['pointing_model']
             contexts.append(dict(entry=result['entry'],coordinates=result['coordinates']))
             with np.load(result['coordinates']) as z:all_ra.append(z['ra']);all_dec.append(z['dec'])
         if contexts:selected.append(dict(item,files=contexts))
     if not selected:raise ValueError('No selected timestamps are covered by valid telemetry')
+    cfg['pointing_models'] = models
+    for scan, model in models.items():
+        print('POINTING MODEL', scan, model, flush=True)
     cfg['header']=cfg.get('header') or _auto_header(np.concatenate(all_ra),np.concatenate(all_dec),cfg['pixel_arcmin'],cfg.get('coordinate_frame','icrs'))
     catalogue=load_catalog('packaged',Path(config_path).parent);dates=[Time(v,format='mjd').iso[:10] for r in records for v in r['mjd_first_last']];profiles=[]
     for name,p in catalogue['profiles'].items():
@@ -177,7 +182,7 @@ def _pointing_unlocked(config_path,metadata_path,root,workers=None):
         if set(scans)<=set(p['scan_priors']) and len(bounds)==2 and bounds[0]<=min(dates)<=max(dates)<=bounds[1]:profiles.append(name)
     cfg['rfi_profile']=profiles[0] if len(profiles)==1 else None
     # Commit the resolved configuration only after the full pointing calculation succeeds.
-    dump(config_path,cfg);dump(root/'selection.json',dict(items=selected,header=cfg['header'],output_freq_ghz=output_grid(cfg).tolist(),spectra=sum(len(x) for x in all_ra),excluded_rows=excluded,spatial_crop=False,calibration_time_crop=False))
+    dump(config_path,cfg);dump(root/'selection.json',dict(items=selected,header=cfg['header'],output_freq_ghz=output_grid(cfg).tolist(),spectra=sum(len(x) for x in all_ra),excluded_rows=excluded,spatial_crop=False,calibration_time_crop=False,pointing_models=models))
     dump(root/'pointing_performance.json',dict(workers=workers,files=len(records),cache_hits=len(cached),computed_files=len(tasks),telemetry_seconds=telemetry_seconds,total_seconds=time.perf_counter()-started,max_worker_peak_rss_kib=max(r['peak_rss_kib'] for r in results),memory_note='Maximum per-worker high-water RSS, not simultaneous total RAM; Linux KiB'))
     import shutil
     shutil.rmtree(str(root/'pointing_cache'),ignore_errors=True)

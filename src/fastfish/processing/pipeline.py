@@ -168,10 +168,11 @@ def _auto_header(ra, dec, pixel_arcmin, frame='icrs', margin_pixels=None):
 
 
 def pointing(cfg, root):
-    inv = read(root / 'inventory.json'); telemetry = {}
+    inv = read(root / 'inventory.json'); telemetry = {}; models = {}
     for scan in cfg['scans']:
         limits = inv['bounds'][scan]
         info = telemetry_cache(scan, cfg['pointing'][scan], min(limits), max(limits), root / 'pointing_cache')
+        models[scan] = info['pointing_model']
         with np.load(info['path']) as f:
             telemetry[scan] = pd.DataFrame({k: f[k] for k in f.files})
     selections = []; all_ra = []; all_dec = []; excluded = 0
@@ -206,7 +207,8 @@ def pointing(cfg, root):
     hdr = cfg.get('header') or _auto_header(np.concatenate(all_ra), np.concatenate(all_dec), cfg['pixel_arcmin'],cfg.get('coordinate_frame','icrs'))
     q = output_grid(cfg)
     dump(root / 'selection.json', dict(items=selections, header=hdr, output_freq_ghz=q.tolist(),
-         spectra=sum(len(x) for x in all_ra), excluded_rows=excluded))
+         spectra=sum(len(x) for x in all_ra), excluded_rows=excluded,
+         pointing_models={item['scan']: models[item['scan']] for item in selections}))
     return dict(scan_beams=len(selections), spectra=sum(len(x) for x in all_ra), channels=len(q), header=hdr)
 
 
@@ -437,6 +439,10 @@ def _header(cfg, selection):
         h['TEACHING'] = (True, 'Single-beam demonstration cube')
         h.add_history('Teaching example: 32 Sun17_A_01/M01 spectra along one short track.')
         h.add_history('Use for gridding practice and channel inspection only.')
+    models = selection.get('pointing_models', {})
+    if models:
+        kinds = set(models.values())
+        h['PTGMODE'] = (kinds.pop().upper() if len(kinds) == 1 else 'MIXED', 'Pointing model; see selection.json')
     h['SCITIME']='MIDPOINT'
     h['RAWTIME']=cfg.get('science_timestamp_reference','start').upper()
     h['TIMEOFF']='EXPOSURE/2' if cfg.get('science_timestamp_reference','start')=='start' else 'NONE'

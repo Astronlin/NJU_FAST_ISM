@@ -180,3 +180,28 @@ Published RFI references: see [RFI catalogue](rfi_reference.md). The shared cata
 The historical downstream comparison above preserves a specific reviewed Sun17
 model. The normal viewer uses the ordered-component interface; these are distinct
 workflows. A performance-only change should retain the chosen scientific model.
+
+
+## Pointing from FAST feed telemetry
+
+`go where` and the batch pipeline use the original telemetry spreadsheet.
+The complete pose contains `SDP_PhaPos_X/Y/Z`, `SDP_AngleM`, and
+`SDP_SwtDPose_Y/P/R`. FISH interpolates these quantities to the science
+integration midpoint. It rotates each feed's physical offset first by the
+array angle and then by cabin roll, pitch and yaw before converting that
+feed's direction from AltAz to ICRS. The full model uses nominal FAST
+radio-refraction conditions of 925 hPa, 15 °C and 80% relative humidity.
+
+With legacy spreadsheets containing none of the platform pose columns,
+FISH uses the original tangent-plane offsets. If only some of the three
+pose columns are present, use the complete source spreadsheet. The
+project selection lists the model for each scan in `pointing_models`.
+New cubes record the model in the FITS `PTGMODE` keyword.
+
+Coordinate cache keys include the pointing source and telemetry
+fingerprints. To recompute a previous observation with this release,
+start a new session and run `go where`. The existing session and its
+precomputed coordinates remain available.
+
+[FISH implementation](../src/fastfish/pointing/coordinates.py) ·
+[FAST geometry convention described by HiFAST](https://arxiv.org/abs/2401.17364)

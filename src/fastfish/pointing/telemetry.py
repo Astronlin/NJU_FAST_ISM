@@ -1,11 +1,12 @@
-"""Stream only FAST's five telemetry columns from XLSX worksheet XML."""
+"""Stream FAST positions and optional cabin pose from XLSX telemetry."""
 from pathlib import Path
 import posixpath,re,zipfile
 import xml.etree.ElementTree as ET
 import numpy as np
 from astropy.time import Time
 import astropy.units as u
-from fastfish.calibration.reference import sha
+from fastfish.pointing.cache import digest
+from fastfish.pointing.coordinates import CABIN_POSE, POSE_COLUMNS, pointing_model
 
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 KEYS=['SysTime','SDP_PhaPos_X','SDP_PhaPos_Y','SDP_PhaPos_Z','SDP_AngleM']
@@ -43,10 +44,11 @@ def telemetry_rows(path):
                         if c.tag==NS+'c':head.setdefault(value(c),re.sub(r'\d+$','',c.get('r','')))
                     missing=[key for key in KEYS if key not in head]
                     if missing:raise ValueError('Missing telemetry columns: '+', '.join(missing))
-                    columns={head[k]:k for k in KEYS};node.clear()
+                    keys = KEYS + list(POSE_COLUMNS) if pointing_model(head) == CABIN_POSE else KEYS
+                    columns={head[k]:k for k in keys};node.clear()
                     if sheetdata is not None:sheetdata.clear()
                     continue
-                row={k:None for k in KEYS}
+                row={k:None for k in keys}
                 for cell in node:
                     col=re.sub(r'\d+$','',cell.get('r',''))
                     if col in columns:row[columns[col]]=value(cell)
@@ -63,16 +65,17 @@ def telemetry_rows(path):
 def telemetry_cache(scan,sheet,tmin,tmax,cache_dir):
     out=Path(cache_dir)/(scan+'.npz');out.parent.mkdir(parents=True,exist_ok=True)
     lower=(Time(tmin,format='mjd')+8*u.hr-5*u.s).iso;upper=(Time(tmax,format='mjd')+8*u.hr+5*u.s).iso
-    data={k:[] for k in KEYS}
+    data={}
     rows=telemetry_rows(sheet)
     try:
         for row in rows:
             value=row['SysTime']
             if value<lower:continue
             if value>upper:break
-            for k in KEYS:data[k].append(row[k])
+            for k, value in row.items():data.setdefault(k, []).append(value)
     finally:rows.close()
-    if len(data['SysTime'])<2:raise ValueError('No matching telemetry: '+scan)
+    if len(data.get('SysTime', ()))<2:raise ValueError('No matching telemetry: '+scan)
     arrays={k:np.asarray(v,dtype=str if k=='SysTime' else float) for k,v in data.items()};np.savez_compressed(out,**arrays)
-    print('TELEMETRY',scan,len(data['SysTime']),'(streamed five columns)',flush=True)
-    return dict(path=str(out),rows=len(data['SysTime']),sha256=sha(out),source=str(sheet),source_bytes=Path(sheet).stat().st_size,system_time_first_last=[data['SysTime'][0],data['SysTime'][-1]])
+    model = pointing_model(data)
+    print('TELEMETRY',scan,len(data['SysTime']),model,flush=True)
+    return dict(path=str(out),rows=len(data['SysTime']),sha256=digest(out),pointing_model=model,source=str(sheet),source_bytes=Path(sheet).stat().st_size,system_time_first_last=[data['SysTime'][0],data['SysTime'][-1]])

@@ -12,6 +12,7 @@ python -m unittest discover -s tests -v
 | --- | --- |
 | `test_cal_extract_batch.py` | Raw PSRFITS discovery, generated CAL directories, ON/OFF compatibility and receipt-based reuse |
 | `test_stage_completion.py` | Failed, missing or stale validation must not be reported as completed processing |
+| `test_pointing.py` | Feed-rotation order, legacy telemetry, project pointing and coordinate reuse |
 | `test_gpu_backend.py` | CPU use without torch, strict GPU options and CPU/CUDA numerical comparisons |
 
 CUDA cases skip when PyTorch or a CUDA device is unavailable. A skipped test has
