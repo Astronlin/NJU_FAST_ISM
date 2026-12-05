@@ -55,7 +55,7 @@ def session(cfg,estimate=0):
 
 def info(cfg):
     enabled,index,fraction=options(cfg)
-    if not enabled:return dict(requested=False,backend='numpy/cygrid')
+    if not enabled:return dict(requested=False,backend='numpy/scipy')
     with session(cfg) as (t,d):
         return dict(requested=True,backend='torch-cuda-float64',device=index,name=t.cuda.get_device_name(d),torch=t.__version__,cuda=t.version.cuda,memory_fraction=fraction,workers_per_device=1)
 

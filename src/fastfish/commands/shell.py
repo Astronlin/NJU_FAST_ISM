@@ -186,7 +186,7 @@ class FishShell(cmd.Cmd):
         write_session(path,dict(config=str(config),selection=str(root/'selection.json'),root=str(root),params=params,index=0,input_files=[str(f) for f in files],observation_config=str(source.resolve()),observation_selection=str(seed) if seed else None))
         self._stop_preview();self.path=path;self.ds=None
         if selected is None:self.do_prepare('')
-        d=self._data();index=d.closest(cfg['header']['CRVAL1'],cfg['header']['CRVAL2']);write_session(path,dict(index=index))
+        d=self._data();index=d.centre_index();write_session(path,dict(index=index))
         print('Imported',len(files),'FITS files;',len(d.ra),'selected spectra. Session:',path)
     def _open_config(self,arg):
         """file in CONFIG_OR_EXAMPLE [--selection FILE] [--run-root DIR]: open an observation, not an individual uncalibrated FITS file."""
@@ -201,7 +201,7 @@ class FishShell(cmd.Cmd):
         write_session(new_path,dict(config=str(config),selection=str(selection),root=str(root),params=validate_params(cfg,defaults(cfg)),index=0))
         self._stop_preview();self.path=new_path;self.ds=None
         if selection.is_file():
-            d=self._data();index=d.closest(cfg['header']['CRVAL1'],cfg['header']['CRVAL2']);write_session(self.path,dict(index=index));print('Loaded',cfg.get('name'),len(d.ra),'spectra. Session:',self.path)
+            d=self._data();index=d.centre_index();write_session(self.path,dict(index=index));print('Loaded',cfg.get('name'),len(d.ra),'spectra. Session:',self.path)
         else:print('Configuration loaded. Selection missing; use prepare. Session:',self.path)
     def do_prepare(self,arg):
         """prepare: calculate inventory/pointing and the spatial selection in this session's own directory."""

@@ -79,7 +79,9 @@ def run_group(key):
     done=out/'done.json'
     if done.exists():
         record=read(done)
-        if all(Path(p).is_file() for p in record['outputs']):return record
+        if all(Path(p).is_file() for p in record['outputs']) and all(
+                Path(p).is_file() for product in record.get('products', []) for p in product.values()):
+            return record
     calfolder=stage_path(root,'calibration',ds,params)/key[0]/key[1]
     basefolder=stage_path(root,'baseline',ds,params)/key[0]/key[1]
     reffolder=stage_path(root,'reference',ds,params)/key[0]/key[1]
@@ -145,7 +147,7 @@ def run_group(key):
                 report_path=out/(stem+'_fit_reports.json');dump(report_path,reports);outputs.extend([str(p),str(report_path)])
             else:
                 for arr in buffers.values():arr.flush()
-                del buffers;products.append(product);outputs.extend(product[k] for k in ('data','delta','rfi'))
+                del buffers;products.append(product);outputs.extend(product[k] for k in fields)
             rows+=n;print(stage,key[0],key[1],stem,n,flush=True)
     result=dict(scan=key[0],beam=key[1],rows=rows,outputs=outputs,products=products,stage=stage,fingerprint=fingerprint(stage,ds,params))
     dump(done,result);return result

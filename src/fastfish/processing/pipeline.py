@@ -348,11 +348,8 @@ def _gridder(header,cfg=None):
     if cfg and cfg.get("gpu",False):
         from fastfish.acceleration.gridding import CudaGrid
         return CudaGrid(header,cfg)
-    import cygrid
-    grid=cygrid.WcsGrid(header); sigma=(3/60)/2/np.sqrt(8*np.log(2))
-    grid.set_kernel('gauss1d',(sigma,),3*sigma,sigma/2)
-    grid.set_num_threads(1)
-    return grid
+    from fastfish.acceleration.gridding import CpuGrid
+    return CpuGrid(header)
 
 
 def _grid_fields(cfg):
@@ -434,7 +431,8 @@ def _header(cfg, selection):
         for key in ('BASEVMIN','BASEVMAX'):
             if key in h:del h[key]
         h.add_history('Ordered configurable components; fit/subtract only within each component range. See saved recipe.json for exact functions and ranges.')
-    h['GPU']=bool(cfg.get('gpu',False));h['COMPUTE']='TORCH-CUDA-FP64' if cfg.get('gpu',False) else 'NUMPY-CYGRID'
+    h['GPU']=bool(cfg.get('gpu',False));h['COMPUTE']='TORCH-CUDA-FP64' if cfg.get('gpu',False) else 'NUMPY-SCIPY-FP64'
+    h['GRIDMETH']=('EXACT-SPHERE','Spherical Gaussian with 3-sigma support')
     if cfg.get('teaching_example'):
         h['TEACHING'] = (True, 'Single-beam demonstration cube')
         h.add_history('Teaching example: 32 Sun17_A_01/M01 spectra along one short track.')
@@ -531,7 +529,7 @@ def validate(cfg, root):
                 if len(x) and (x.min() < -1e-6 or x.max()>1+1e-6):raise ValueError('Invalid sensitivity-missing fraction')
                 if not np.array_equal(np.isfinite(delta),finite&(missing==0)):raise ValueError('Sensitivity missingness/support mismatch')
                 sensitivity_unavailable+=int((finite&(missing>0)).sum())
-    report=dict(passed=True,direct_merge_max_K=float(np.max(abs(diff))),direct_merge_RMS_K=float(np.sqrt(np.mean(diff**2))),
+    report=dict(passed=True,direct_backend='numpy-scipy-exact-sphere-fp64',direct_merge_max_K=float(np.max(abs(diff))),direct_merge_RMS_K=float(np.sqrt(np.mean(diff**2))),
                 sampled_channels=indices.tolist(),finite_voxel_fraction=fraction,sensitivity_unavailable_voxels=sensitivity_unavailable,
                 limitations='Arithmetic checks do not establish baseline truth, absolute calibration, or RFI-free H I wings.')
     dump(root/'validation.json',report)

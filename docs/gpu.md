@@ -1,6 +1,6 @@
 # GPU guide: optional CUDA processing
 
-GPU processing is **off by default**. The existing CPU NumPy/SciPy/cygrid route
+GPU processing is **off by default**. The existing CPU NumPy/SciPy route
 remains available without PyTorch installed. Enable CUDA explicitly for a new
 comparison run; preserve an earlier CPU result when assessing the difference.
 
@@ -127,7 +127,7 @@ sample weights. It is not a new beam correction or destriping method.
 - Numerical work uses **float64**, without gradients or TF32 matrix products.
   Final stored tables/cubes remain float32. Floating-point summation order differs
   from CPU, so bitwise identity is not promised. GPU's true-sphere accumulation
-  uses float64 sums; cygrid's current input/output path uses float32 accumulation.
+  uses float64 sums, as does the CPU spherical gridding path.
 
 ## 5. Check results and provenance
 
@@ -140,18 +140,17 @@ missing, run the dependency requested by FISH with the current settings.
 Keep `--validate` for a GPU cube. Validation tests sampled channels, rather than
 establishing correctness of every channel. Investigations of the IC443/Sun17
 comparisons found that cygrid spatial indexing could omit samples inside the
-Gaussian support. Direct-versus-merged agreement alone can miss a shared backend
-error. For a backend comparison, also verify sampled channels against independent
-spherical-distance sums. A trial exact-CPU backend used in those comparisons is
-not installed as this package's default gridding implementation.
+Gaussian support. The default CPU grid now checks true spherical distances
+for candidate pixels and accumulates in float64. For a backend comparison,
+also verify sampled channels against independent spherical-distance sums.
 
 Keep the recorded numerical tolerance and inspect a failed check before choosing
 a correction. The original failed validation and any subsequent reassessment are
 separate provenance records.
 
-For the packaged workflow, the direct reference remains **CPU cygrid**, not
-another call to the CUDA implementation. It checks sampled channels, coverage,
-RFI fractions and unavailable baseline diagnostics. This arithmetic check does
+For the packaged workflow, the direct reference uses the CPU spherical
+grid. It checks sampled channels, coverage, RFI fractions and unavailable
+baseline diagnostics. This arithmetic check does
 not establish astronomical baseline truth, absolute calibration or freedom from
 RFI. Preserve and inspect spectra and maps as usual.
 

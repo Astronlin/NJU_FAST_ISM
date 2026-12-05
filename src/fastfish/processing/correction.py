@@ -18,9 +18,12 @@ from fastfish.processing.scheduler import memory_map,worker_estimate
 
 _WORK=None
 
-def _stage(source,name):
-    matches=[p.parent for p in (source/'stages'/name).glob('*/summary.json')]
-    if len(matches)!=1:raise ValueError('Expected one unambiguous completed source stage: '+name)
+def _stage(source, name, *, required=True):
+    matches = [p.parent for p in (source/'stages'/name).glob('*/summary.json')]
+    if not matches and not required:
+        return None
+    if len(matches) != 1:
+        raise ValueError('Expected one unambiguous completed source stage: ' + name)
     return matches[0]
 
 
@@ -126,7 +129,8 @@ def main():
     with (root/'.correction.lock').open('a+') as lock:
         fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         cfg=read(source/'config.json');cfg.update(name=cfg.get('name',source.name)+'_corrected',workers=4,max_workers=4,io_workers=4,standing_wave_correction=True,minimum_positive_reference_fraction=.9,sensitivity_missing_diagnostic=True)
-        provenance=dict(source_run=str(source),source_cube=str(_stage(source,'cube')),frozen_calibration=str(_stage(source,'calibration')),frozen_reference=str(_stage(source,'reference')),source_sha256=source_hash(),settings=cfg,policy='Conditional 1.04-1.14 MHz ripple; new observed-spectrum RFI detections; exclude rows with >10 percent nonpositive/nonfinite reference anchors from comparison gridding only. Original SCI/CAL/products preserved.')
+        source_cube = _stage(source, 'cube', required=False)
+        provenance=dict(source_run=str(source),source_cube=str(source_cube) if source_cube else None,frozen_calibration=str(_stage(source,'calibration')),frozen_reference=str(_stage(source,'reference')),source_sha256=source_hash(),settings=cfg,policy='Conditional 1.04-1.14 MHz ripple; new observed-spectrum RFI detections; exclude rows with >10 percent nonpositive/nonfinite reference anchors from comparison gridding only. Original SCI/CAL/products preserved.')
         fingerprint=hashlib.sha256(json.dumps(provenance,sort_keys=True).encode()).hexdigest();cfg['config_sha256']=fingerprint
         if (root/'correction.json').exists() and read(root/'correction.json')!=provenance:raise ValueError('Correction settings/source changed; do not mix partial results')
         dump(root/'correction.json',provenance);dump(root/'config.json',cfg);stage=args.stage;folder=root/stage;folder.mkdir(exist_ok=True);started=time.time();dump(root/'status.json',dict(stage=stage,state='running'))

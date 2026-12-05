@@ -7,6 +7,7 @@ import sys
 import numpy as np
 from scipy.interpolate import interp1d
 from scipy.spatial import cKDTree
+from fastfish.acceleration.gridding import xyz
 from fastfish.calibration.reference import reference_data,smoothing_rows
 from fastfish.calibration.extracted import read_reference
 from fastfish.io.fits_stream import fixed_table
@@ -170,8 +171,7 @@ class PreviewDataset:
         self.offsets=np.asarray(self.offsets)
         self.ra=np.concatenate([c['ra'] for c in coordinates]);self.dec=np.concatenate([c['dec'] for c in coordinates])
         self.groups=np.concatenate([np.full(len(x['coords']['ids']),self.cfg['scans'].index(x['scan']),dtype='uint8') for x in self.files])
-        self.tree_dec=float(np.median(self.dec))
-        self.tree=cKDTree(np.column_stack([self.ra*np.cos(np.deg2rad(self.tree_dec)),self.dec]))
+        self.tree=cKDTree(xyz(self.ra,self.dec))
         self.cache=OrderedDict();self.cache_bytes=0;self.memory_limit=int(memory_mib*1024**2)
         self.input_signature=hashlib.sha256(self.config_path.read_bytes()+self.selection_path.read_bytes()).hexdigest()
 
@@ -180,8 +180,17 @@ class PreviewDataset:
         local=int(index-self.offsets[file_id]);size=self.cfg['chunk_rows']
         return file_id,local//size,local%size
 
-    def closest(self,ra,dec):
-        return int(self.tree.query([ra*np.cos(np.deg2rad(self.tree_dec)),dec])[1])
+    def closest(self, ra, dec):
+        return int(self.tree.query(xyz([ra], [dec])[0])[1])
+
+    def centre_index(self):
+        from astropy.wcs import WCS
+        header = self.selection.get('header') or self.cfg.get('header')
+        if header is None:
+            return 0
+        wcs = WCS(header).celestial
+        center = wcs.pixel_to_world(*(wcs.wcs.crpix - 1)).icrs
+        return self.closest(center.ra.deg, center.dec.deg)
 
     def rectangle(self,x0,x1,y0,y1):
         return np.flatnonzero((self.ra>=min(x0,x1))&(self.ra<=max(x0,x1))&(self.dec>=min(y0,y1))&(self.dec<=max(y0,y1)))

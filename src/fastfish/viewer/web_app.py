@@ -60,7 +60,7 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
         footprint=figure(width=1000,height=680,title='FAST · '+str(ds.cfg.get('name','observation'))+' · pointing footprint',x_axis_label='RA (deg)',y_axis_label='Dec (deg)',tools='pan,wheel_zoom,box_zoom,reset',active_scroll='wheel_zoom',output_backend='webgl')
         footprint.circle(ds.ra,ds.dec,size=2,alpha=.3)
         doc.add_root(column(Div(text='<h2>Pointing footprint</h2><p>{} spectra; coordinate metadata only. No SCI spectra read or calibrated.</p>'.format(len(ds.ra))),footprint));doc.title='FISH · footprint';return
-    executor=ThreadPoolExecutor(max_workers=1);state=dict(generation=0,index=ds.closest(ds.cfg['header']['CRVAL1'],ds.cfg['header']['CRVAL2']),point=None,region=None,region_result=None,closed=False,job=None,chain=None)
+    executor=ThreadPoolExecutor(max_workers=1);state=dict(generation=0,index=ds.centre_index(),point=None,region=None,region_result=None,closed=False,job=None,chain=None)
     if initial_index is not None:state['index']=max(0,min(len(ds.ra)-1,int(initial_index)))
     title=Div(text='<h1 style="margin:0">FAST · '+html.escape(str(ds.cfg.get('name','observation')))+' </h1><p>Full native band retained for fitting</p>',sizing_mode='stretch_width')
     status=Div(text='Loading the selected chunk…',sizing_mode='stretch_width',name='preview_status')

@@ -33,6 +33,27 @@ def write_telemetry(path, times, columns=POSE_COLUMNS):
 
 
 class PointingTests(unittest.TestCase):
+    def test_viewer_initial_pointing_respects_galactic_wcs_and_ra_wrap(self):
+        from astropy.coordinates import Galactic
+        from astropy.wcs import WCS
+        from scipy.spatial import cKDTree
+        from fastfish.acceleration.gridding import xyz
+        from fastfish.processing.preview import PreviewDataset
+
+        dataset = PreviewDataset.__new__(PreviewDataset)
+        centre = SkyCoord(l=43*u.deg, b=5*u.deg, frame=Galactic()).icrs
+        dataset.tree = cKDTree(xyz([43, centre.ra.deg, 359.99, .5],
+                                   [5, centre.dec.deg, 0, 0]))
+        wcs = WCS(naxis=2)
+        wcs.wcs.ctype = ['GLON-TAN', 'GLAT-TAN']
+        wcs.wcs.crval = [43, 5]
+        wcs.wcs.crpix = [1.7, 2.4]
+        wcs.wcs.cdelt = [-1/60, 1/60]
+        dataset.selection = {'header': dict(wcs.to_header())}
+        dataset.cfg = {}
+        self.assertEqual(dataset.centre_index(), 1)
+        self.assertEqual(dataset.closest(0.01, 0), 2)
+
     def test_feed_rotation_matches_matrix_order(self):
         angle = np.array([-0.5, 0.2])
         pose = np.array([[0.8, -0.4, 0.1], [-0.2, 0.3, 0.4]])

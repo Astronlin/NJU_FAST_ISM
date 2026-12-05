@@ -1,10 +1,10 @@
-"""Streaming spherical Gaussian convolution using CUDA sparse matrix products.
+"""Streaming spherical Gaussian convolution on CPU or CUDA.
 
-CPU WCS and unit-sphere tree find candidates; CUDA computes true spherical
-weights and accumulates all spectral/diagnostic fields. Same 1.5 arcmin FWHM,
-strict 3-sigma radius and unit sample weights as the default cygrid path.
+Both backends use a 1.5 arcmin FWHM, strict 3-sigma radius and unit samples.
+The output-pixel tree finds candidates, then spherical distances set support.
 """
 import numpy as np
+from scipy.sparse import csr_matrix
 from scipy.spatial import cKDTree
 from astropy.wcs import WCS
 from .runtime import session
@@ -15,13 +15,84 @@ def xyz(lon,lat):
     return np.column_stack((np.cos(b)*np.cos(l),np.cos(b)*np.sin(l),np.sin(b)))
 
 
+FWHM_DEG = 1.5 / 60
+SIGMA_DEG = FWHM_DEG / np.sqrt(8 * np.log(2))
+RADIUS_DEG = 3 * SIGMA_DEG
+
+
+class CpuGrid:
+    """Accumulate exact spherical Gaussian weights in float64 on the CPU."""
+
+    def __init__(self, header):
+        self.shape = (header['NAXIS2'], header['NAXIS1'])
+        y, x = np.indices(self.shape)
+        lon, lat = WCS(header).celestial.all_pix2world(x.ravel(), y.ravel(), 0)
+        if not np.isfinite([lon, lat]).all():
+            raise ValueError('Gridding requires finite output WCS pixel centres')
+        self.longitude, self.latitude = np.deg2rad(lon), np.deg2rad(lat)
+        self.tree = cKDTree(xyz(lon, lat))
+        self.radius = np.deg2rad(RADIUS_DEG)
+        self.sigma = np.deg2rad(SIGMA_DEG)
+        self.chord = 2 * np.sin(self.radius / 2) + 1e-12
+        self.total = None
+        self.weights = np.zeros(len(lon), dtype=np.float64)
+
+    def grid(self, lon, lat, values):
+        lon, lat = np.asarray(lon), np.asarray(lat)
+        values = np.asarray(values)
+        if (lon.ndim != 1 or lon.shape != lat.shape or values.ndim != 2
+                or len(values) != len(lon) or not values.shape[1]):
+            raise ValueError('Invalid CPU grid input shapes')
+        if not np.isfinite(values).all() or not np.isfinite([lon, lat]).all():
+            raise ValueError('CPU grid requires finite spectra and coordinates')
+        if self.total is None:
+            self.total = np.zeros((len(self.weights), values.shape[1]), dtype=np.float64)
+        elif self.total.shape[1] != values.shape[1]:
+            raise ValueError('CPU grid channel count changed')
+        for first in range(0, len(lon), 256):
+            sl = slice(first, first + 256)
+            self._accumulate(lon[sl], lat[sl], values[sl])
+
+    def _accumulate(self, lon, lat, values):
+        candidates = self.tree.query_ball_point(xyz(lon, lat), self.chord)
+        counts = [len(row) for row in candidates]
+        if not sum(counts):
+            return
+        outputs = np.concatenate(candidates).astype(np.intp)
+        inputs = np.repeat(np.arange(len(lon)), counts)
+        a, b = self.longitude[outputs], self.latitude[outputs]
+        l, m = np.deg2rad(lon[inputs]), np.deg2rad(lat[inputs])
+        haversine = np.sin((b-m)/2)**2 + np.cos(b)*np.cos(m)*np.sin((a-l)/2)**2
+        distance = 2 * np.arcsin(np.sqrt(np.clip(haversine, 0, 1)))
+        inside = distance < self.radius
+        weights = np.exp(-0.5 * (distance[inside] / self.sigma)**2)
+        pixels, inverse = np.unique(outputs[inside], return_inverse=True)
+        matrix = csr_matrix((weights, (inverse, inputs[inside])), shape=(len(pixels), len(lon)))
+        self.total[pixels] += matrix @ np.asarray(values, dtype=np.float64)
+        self.weights[pixels] += np.asarray(matrix.sum(axis=1)).ravel()
+
+    def get_datacube(self):
+        if self.total is None:
+            raise ValueError('No CPU grid samples supplied')
+        weights = self.weights[:, None]
+        out = np.divide(self.total, weights, out=np.full_like(self.total, np.nan),
+                        where=weights > 0)
+        return out.T.reshape((-1,) + self.shape)
+
+    def get_weights(self):
+        if self.total is None:
+            raise ValueError('No CPU grid samples supplied')
+        return np.broadcast_to(self.weights.reshape(self.shape),
+                               (self.total.shape[1],) + self.shape)
+
+
 class CudaGrid:
     def __init__(self,header,cfg):
         self.shape=(header['NAXIS2'],header['NAXIS1']);y,x=np.indices(self.shape)
         self.lon,self.lat=WCS(header).celestial.all_pix2world(x.ravel(),y.ravel(),0)
         if not np.isfinite([self.lon,self.lat]).all():raise ValueError('GPU gridding requires finite output WCS pixel centres')
         self.tree=cKDTree(xyz(self.lon,self.lat));self.cfg=cfg
-        self.sigma=(3/60)/2/np.sqrt(8*np.log(2));self.radius=3*self.sigma
+        self.sigma=SIGMA_DEG;self.radius=RADIUS_DEG
         self.total=None;self.weights=None;self.context=None
 
     def grid(self,lon,lat,values):
