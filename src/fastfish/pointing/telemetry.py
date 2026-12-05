@@ -6,7 +6,7 @@ import numpy as np
 from astropy.time import Time
 import astropy.units as u
 from fastfish.pointing.cache import digest
-from fastfish.pointing.coordinates import CABIN_POSE, POSE_COLUMNS, pointing_model
+from fastfish.pointing.coordinates import POSE_COLUMNS, SPHERICAL_LEGACY, pointing_model
 
 NS='{http://schemas.openxmlformats.org/spreadsheetml/2006/main}'
 KEYS=['SysTime','SDP_PhaPos_X','SDP_PhaPos_Y','SDP_PhaPos_Z','SDP_AngleM']
@@ -44,7 +44,7 @@ def telemetry_rows(path):
                         if c.tag==NS+'c':head.setdefault(value(c),re.sub(r'\d+$','',c.get('r','')))
                     missing=[key for key in KEYS if key not in head]
                     if missing:raise ValueError('Missing telemetry columns: '+', '.join(missing))
-                    keys = KEYS + list(POSE_COLUMNS) if pointing_model(head) == CABIN_POSE else KEYS
+                    keys = KEYS + list(POSE_COLUMNS) if pointing_model(head) != SPHERICAL_LEGACY else KEYS
                     columns={head[k]:k for k in keys};node.clear()
                     if sheetdata is not None:sheetdata.clear()
                     continue

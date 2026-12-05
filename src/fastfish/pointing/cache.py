@@ -32,6 +32,8 @@ def candidate(project,scan,beam,entry,common):
 
 
 def lookup(cache):
+    from fastfish.pointing.coordinates import CABIN_POSE, SPHERICAL_LEGACY
+
     try:
         path = Path(cache['path'])
         record = json.loads(Path(cache['manifest']).read_text())
@@ -42,7 +44,7 @@ def lookup(cache):
         model = record['pointing_model']
         if not isinstance(kept, int) or not 0 <= kept <= rows or excluded != rows-kept:
             return None
-        if model not in ('cabin_pose', 'tangent_plane'):
+        if model not in (CABIN_POSE, SPHERICAL_LEGACY):
             return None
         return dict(coordinates=str(path), kept=kept, excluded=excluded,
                     pointing_model=model, cached=True, peak_rss_kib=0)

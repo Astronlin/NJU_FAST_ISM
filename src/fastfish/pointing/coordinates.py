@@ -16,8 +16,18 @@ iers.conf.auto_max_age = None
 
 POSE_COLUMNS = ("SDP_SwtDPose_Y", "SDP_SwtDPose_P", "SDP_SwtDPose_R")
 CABIN_POSE = "cabin_pose"
-TANGENT_PLANE = "tangent_plane"
+SPHERICAL_POSE = "spherical_pose"
+SPHERICAL_LEGACY = "spherical_legacy"
 FAST_SITE = EarthLocation(x=-1668557.9202*u.m, y=5506865.964*u.m, z=2744946.0867*u.m)
+
+# Original FISH beam offsets in arcminutes, east and north at zero sky rotation.
+_BEAM_OFFSETS = (
+    (0, 0), (5.74, 0.00811), (2.88, -4.97), (-2.86, -4.98),
+    (-5.74, -0.0127), (-2.88, 4.97), (2.86, 4.98), (11.5, 0.0116),
+    (8.61, -4.96), (5.75, -9.93), (0.018, -9.94), (-5.71, -9.96),
+    (-8.6, -4.99), (-11.5, -0.03), (-8.63, 4.95), (-5.77, 9.93),
+    (-0.0181, 9.94), (5.73, 9.95), (8.61, 4.98),
+)
 
 # FAST feed centers on a hexagonal lattice of 0.27-m pitch. The second
 # lattice coordinate is in units of sqrt(3)/2 times the pitch.
@@ -30,22 +40,21 @@ _FEEDS = (
 )
 
 
-def pointing_model(columns):
-    """Distinguish old telemetry from a complete or malformed cabin pose."""
+def pointing_model(columns, *, full_cabin=None):
+    """Select the pointing model for the available telemetry."""
     available = set(POSE_COLUMNS).intersection(columns)
     if not available:
-        return TANGENT_PLANE
+        if full_cabin:
+            raise ValueError('The full cabin model requires yaw, pitch and roll telemetry')
+        return SPHERICAL_LEGACY
     missing = set(POSE_COLUMNS) - available
     if missing:
         raise ValueError("Incomplete FAST cabin pose: missing " + ", ".join(sorted(missing)))
-    return CABIN_POSE
+    return CABIN_POSE if full_cabin is None or full_cabin else SPHERICAL_POSE
 
 
-def _cabin_displacement(beam, angle, yaw, pitch, roll):
-    """Rotate a feed offset in metres by Rz(yaw) Ry(pitch) Rx(roll) Rz(angle)."""
-    dx, dy = _FEEDS[beam - 1]
-    dx *= 0.27
-    dy *= 0.27 * np.sqrt(3) / 2
+def _rotate_cabin_vector(dx, dy, angle, yaw, pitch, roll):
+    """Rotate a vector in the feed plane into the FAST telemetry frame."""
     x = dx * np.cos(angle) - dy * np.sin(angle)
     y = dx * np.sin(angle) + dy * np.cos(angle)
 
@@ -56,20 +65,31 @@ def _cabin_displacement(beam, angle, yaw, pitch, roll):
     return xp * np.cos(yaw) - yr * np.sin(yaw), xp * np.sin(yaw) + yr * np.cos(yaw), zp
 
 
-def reconstruct_pointing(spec_mjd, xyztable, beam=1):
+def _cabin_displacement(beam, angle, yaw, pitch, roll):
+    """Rotate a physical feed offset in metres into the FAST telemetry frame."""
+    dx, dy = _FEEDS[beam - 1]
+    return _rotate_cabin_vector(dx * 0.27, dy * (0.27 * np.sqrt(3) / 2),
+                                angle, yaw, pitch, roll)
+
+
+def reconstruct_pointing(spec_mjd, xyztable, beam=1, *, full_cabin=None):
     """Reconstruct ICRS pointing at the supplied times.
 
-    Use the measured three-dimensional cabin pose when available. Older
-    telemetry uses the original sky-plane offsets. Out-of-range times give NaN.
+    With complete cabin pose, default to the three-dimensional feed model.
+    Set full_cabin=False to use the original angular beam pattern oriented by
+    the available telemetry. If all pose columns are absent, the default uses
+    spherical offsets and approximates sky rotation with the mechanical angle.
+    Set full_cabin=True to require complete pose. Out-of-range times give NaN.
     """
     spec_mjd = np.asarray(spec_mjd, dtype=float)
     cabin_mjd = (Time(np.asarray(xyztable['SysTime'], dtype=str), format='iso') - 8*u.hr).mjd
-    model = pointing_model(xyztable.keys())
+    model = pointing_model(xyztable.keys(), full_cabin=full_cabin)
     feed = int(beam)
     if not 1 <= feed <= 19:
         raise ValueError('Beam must be between 1 and 19')
     names = ('SDP_PhaPos_X', 'SDP_PhaPos_Y', 'SDP_PhaPos_Z', 'SDP_AngleM')
-    if model == CABIN_POSE:
+    has_pose = model != SPHERICAL_LEGACY
+    if has_pose:
         names += POSE_COLUMNS
     fields = [np.asarray(xyztable[name], dtype=float) for name in names]
     good = np.isfinite(cabin_mjd)
@@ -91,32 +111,43 @@ def reconstruct_pointing(spec_mjd, xyztable, beam=1):
     east, north, sky = [np.interp(t, cabin_mjd, values) for values in fields[:3]]
     angle = np.interp(t, cabin_mjd, np.unwrap(fields[3]))
     atmosphere = {}
-    if model == CABIN_POSE:
-        yaw, pitch, roll = [np.interp(t, cabin_mjd, np.unwrap(values))
-                            for values in fields[4:]]
-        de, dn, dz = _cabin_displacement(feed, angle, yaw, pitch, roll)
-        east, north, sky = east + de, north + dn, sky + dz
-        # Nominal FAST conditions used for radio refraction when there are no
-        # measured weather parameters in the cabin telemetry.
+    if has_pose:
+        # Keep the existing nominal FAST radio-refraction conditions.
         atmosphere = dict(pressure=925*u.hPa, temperature=15*u.deg_C,
                           relative_humidity=0.8, obswl=0.21*u.m)
-    coord = SkyCoord(x=-north, y=-east, z=-sky, representation_type='cartesian',
-                     frame='altaz', location=FAST_SITE, obstime=Time(t, format='mjd'),
-                     **atmosphere).icrs
-    if model == CABIN_POSE:
-        ra[covered], dec[covered] = coord.ra.deg, coord.dec.deg
-        return ra, dec
-    beams = {'01':(0,0), '02':(5.74,0.00811), '03':(2.88,-4.97), '04':(-2.86,-4.98),
-             '05':(-5.74,-0.0127), '06':(-2.88,4.97), '07':(2.86,4.98), '08':(11.5,0.0116),
-             '09':(8.61,-4.96), '10':(5.75,-9.93), '11':(0.018,-9.94), '12':(-5.71,-9.96),
-             '13':(-8.6,-4.99), '14':(-11.5,-0.03), '15':(-8.63,4.95), '16':(-5.77,9.93),
-             '17':(-0.0181,9.94), '18':(5.73,9.95), '19':(8.61,4.98)}
-    dx, dy = beams[f'{feed:02d}']
-    offset_east = dx*np.cos(angle) - dy*np.sin(angle)
-    offset_north = dx*np.sin(angle) + dy*np.cos(angle)
-    ra[covered] = (coord.ra.deg + offset_east/np.cos(coord.dec.radian)/60) % 360
-    dec[covered] = coord.dec.deg + offset_north/60
+        pose = [np.interp(t, cabin_mjd, np.unwrap(values)) for values in fields[4:]]
+    obstime = Time(t, format='mjd')
+
+    def to_icrs(x, y, z):
+        return SkyCoord(x=-y, y=-x, z=-z, representation_type='cartesian',
+                        frame='altaz', location=FAST_SITE, obstime=obstime,
+                        **atmosphere).icrs
+
+    if model == CABIN_POSE and feed != 1:
+        de, dn, dz = _cabin_displacement(feed, angle, *pose)
+        coord = to_icrs(east + de, north + dn, sky + dz)
+    else:
+        coord = to_icrs(east, north, sky)
+        if feed != 1:
+            dx, dy = _BEAM_OFFSETS[feed - 1]
+            pa = np.arctan2(dx, dy) * u.rad
+            if has_pose:
+                # Cabin -X is the nominal M01-to-M02 direction. Project a
+                # short step along this axis to measure its sky position
+                # angle. The step sets no physical feed spacing.
+                de, dn, dz = _rotate_cabin_vector(-1., 0., angle, *pose)
+                step = 1e-4 * np.sqrt(east**2 + north**2 + sky**2)
+                axis = to_icrs(east + step*de, north + step*dn, sky + step*dz)
+                dx_ref, dy_ref = _BEAM_OFFSETS[1]
+                pa_ref = np.arctan2(dx_ref, dy_ref) * u.rad
+                pa = coord.position_angle(axis) + (pa - pa_ref)
+            else:
+                # With no measured pose, retain the old angle convention.
+                pa = pa - angle * u.rad
+            coord = coord.directional_offset_by(pa, np.hypot(dx, dy) * u.arcmin)
+    ra[covered], dec[covered] = coord.ra.deg, coord.dec.deg
     return ra, dec
+
 
 def xyz2celestial(specfits,xyztable,beam=1,plot=False,psrflag=False):
 

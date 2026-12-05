@@ -184,24 +184,25 @@ workflows. A performance-only change should retain the chosen scientific model.
 
 ## Pointing from FAST feed telemetry
 
-`go where` and the batch pipeline use the original telemetry spreadsheet.
-The complete pose contains `SDP_PhaPos_X/Y/Z`, `SDP_AngleM`, and
-`SDP_SwtDPose_Y/P/R`. FISH interpolates these quantities to the science
-integration midpoint. It rotates each feed's physical offset first by the
-array angle and then by cabin roll, pitch and yaw before converting that
-feed's direction from AltAz to ICRS. The full model uses nominal FAST
-radio-refraction conditions of 925 hPa, 15 °C and 80% relative humidity.
+`go where` and the batch pipeline interpolate the FAST telemetry to each science
+integration midpoint. With `SDP_PhaPos_X/Y/Z`, `SDP_AngleM`, and
+`SDP_SwtDPose_Y/P/R`, the default `cabin_pose` model rotates each feed's
+physical offset by the mechanical angle, then by the cabin pose, and
+transforms the resulting pointing from AltAz to ICRS. Models using complete
+pose use nominal radio-refraction conditions of 925 hPa, 15 °C and 80%
+relative humidity.
 
-With legacy spreadsheets containing none of the platform pose columns,
-FISH uses the original tangent-plane offsets. If only some of the three
-pose columns are present, use the complete source spreadsheet. The
-project selection lists the model for each scan in `pointing_models`.
-New cubes record the model in the FITS `PTGMODE` keyword.
+For comparison, `reconstruct_pointing(..., full_cabin=False)` with complete
+telemetry uses `spherical_pose`. It places the original FISH angular offsets
+on great circles from M01 and orients the pattern using the projected
+M01-to-M02 axis. When all three pose columns are absent, the default uses
+`spherical_legacy`, which approximates sky rotation with the mechanical
+angle. Use the complete spreadsheet if only some pose columns are present.
+Pass `full_cabin=True` in Python to require complete pose telemetry.
 
-Coordinate cache keys include the pointing source and telemetry
-fingerprints. To recompute a previous observation with this release,
-start a new session and run `go where`. The existing session and its
-precomputed coordinates remain available.
+The scan-level model is recorded in `selection.json` under `pointing_models`
+and in the cube FITS keyword `PTGMODE`. Coordinate cache keys include the
+pointing code and telemetry fingerprints. To recompute a previous observation,
+start a new session and run `go where`.
 
-[FISH implementation](../src/fastfish/pointing/coordinates.py) ·
-[FAST geometry convention described by HiFAST](https://arxiv.org/abs/2401.17364)
+[FISH implementation](../src/fastfish/pointing/coordinates.py)
