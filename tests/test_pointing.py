@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import astropy.units as u
-from astropy.coordinates import SkyCoord
+from astropy.coordinates import AltAz, SkyCoord
 from astropy.time import Time
 import numpy as np
 from openpyxl import Workbook
@@ -98,8 +98,7 @@ class PointingTests(unittest.TestCase):
         times = np.array([59800.25, 59800.25 + 1/86400])
         t = Time(times, format='mjd')
         target = SkyCoord(359.99*u.deg, 86*u.deg)
-        los = target.transform_to(SkyCoord(alt=0*u.deg, az=0*u.deg, frame='altaz',
-                                           location=FAST_SITE, obstime=t).frame)
+        los = target.transform_to(AltAz(location=FAST_SITE, obstime=t))
         telemetry = dict(zip(KEYS, [(t + 8*u.hr).iso, -los.cartesian.y.value,
                                     -los.cartesian.x.value, -los.cartesian.z.value, [0., 0.]]))
         ra, dec = reconstruct_pointing(times, telemetry, 8)
