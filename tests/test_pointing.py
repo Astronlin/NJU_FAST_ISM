@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 from fastfish.io.fits_stream import spectral_metadata
 from fastfish.io.project_input import pointing, register
 from fastfish.pointing.coordinates import (
-    CABIN_POSE, FAST_SITE, POSE_COLUMNS, SPHERICAL_LEGACY,
+    CABIN_POSE, FAST_SITE, POSE_COLUMNS, SPHERICAL_LEGACY, SPHERICAL_POSE,
     _cabin_displacement, reconstruct_pointing,
 )
 from fastfish.pointing.telemetry import KEYS, telemetry_cache
@@ -147,18 +147,25 @@ class PointingTests(unittest.TestCase):
             inventory = root/'metadata.json'
             config.write_text(json.dumps(cfg))
             inventory.write_text(json.dumps(records))
-            for run, hits in [('first', 0), ('second', 1)]:
+            paths = {}
+            for run, option, model, hits in [
+                ('first', None, CABIN_POSE, 0), ('second', None, CABIN_POSE, 1),
+                ('spherical', False, SPHERICAL_POSE, 0), ('spherical_cached', False, SPHERICAL_POSE, 1),
+            ]:
+                config.write_text(json.dumps(dict(cfg, full_cabin=option)))
                 workspace = root/run
                 pointing(config, inventory, workspace, workers=1)
                 selection = json.loads((workspace/'selection.json').read_text())
-                self.assertEqual(selection['pointing_models'], {'Trial': CABIN_POSE})
+                self.assertEqual(selection['pointing_models'], {'Trial': model})
                 self.assertEqual(selection['spectra'], meta['rows'])
                 coordinates = selection['items'][0]['files'][0]['coordinates']
                 with np.load(coordinates) as table:
-                    self.assertEqual(str(table['pointing_model']), CABIN_POSE)
+                    self.assertEqual(str(table['pointing_model']), model)
                     np.testing.assert_array_equal(table['mjd'], times)
+                paths[run] = coordinates
                 stats = json.loads((workspace/'pointing_performance.json').read_text())
                 self.assertEqual(stats['cache_hits'], hits)
+            self.assertNotEqual(paths['first'], paths['spherical'])
 
 
 if __name__ == '__main__':

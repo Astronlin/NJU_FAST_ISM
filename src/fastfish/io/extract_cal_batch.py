@@ -1,9 +1,4 @@
-"""Discover raw CRAFTS PSRFITS and publish CAL in project/ org_cal/scan/beam.
-
-Planning uses headers and SCI/telemetry scan names; it never requires org_cal.
-The existing single-file extractor performs the unchanged OFF/ON arithmetic in
-an isolated child process. Receipts permit verified resume without re-extraction.
-"""
+"""Extract OFF/ON from raw PSRFITS using the CRAFTS high-cadence timing convention."""
 import argparse
 from datetime import datetime, timezone, timedelta
 import fcntl
@@ -95,7 +90,7 @@ def identify(path, project, scans, override=None):
             raise ValueError('Invalid scan name')
         dimensions = [int(x) for x in re.findall(r'\d+', table.columns['DATA'].dim or '')]
         if len(dimensions) != 4 or dimensions[0] != 1 or dimensions[2] not in (2, 4) or dimensions[3] != int(table.header['NSBLK']):
-            raise ValueError('Unsupported CRAFTS DATA layout: ' + path.name)
+            raise ValueError('PSRFITS DATA layout is incompatible with the high-cadence extractor: ' + path.name)
         rows = int(table.header['NAXIS2'])
         if rows < 1 or float(table.header['TBIN']) <= 0:
             raise ValueError('Invalid subintegration count or duration: ' + path.name)
@@ -128,11 +123,12 @@ def plan(inputs, project, scan=None, beams=None):
         elif not beams or record['beam'] in beams:
             records.append(record)
     if not records:
-        raise ValueError('No matching raw CRAFTS PSRFITS found')
+        raise ValueError('No matching raw PSRFITS found for the high-cadence extractor')
     destinations = [r['output'] for r in records]
     if len(set(destinations)) != len(destinations):
         raise ValueError('Multiple raw files would produce the same CAL path')
-    return dict(project=str(project), files=records, ignored_non_PSR_FITS=ignored)
+    return dict(project=str(project), files=records, ignored_non_PSR_FITS=ignored,
+                cal_backend='psrfits', cal_timing='crafts_high_cadence')
 
 
 def extract_batch(planning):
@@ -209,7 +205,11 @@ def extract_batch(planning):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog='Check CAL on/off timing and sample phase in the observation record. '
+               'The scan pattern does not select a CAL extraction method.',
+    )
     parser.add_argument('inputs', nargs='+', help='Raw PSRFITS directories or files')
     parser.add_argument('--project', required=True, help='Project containing org_spec and/or feed_info; org_cal is generated')
     parser.add_argument('--scan', help='Explicit scan name for these inputs')
@@ -220,6 +220,7 @@ def main(argv=None):
         if args.beam and any(not re.fullmatch(r'M(?:0[1-9]|1[0-9])', value) for value in args.beam):
             raise ValueError('Beam must be M01..M19')
         planning = plan(args.inputs, args.project, args.scan, args.beam)
+        print('CAL input: pulsar backend PSRFITS. Assumed timing: CRAFTS high cadence.')
         print('RAW PSRFITS:', len(planning['files']), '; non-PSR FITS ignored:', planning['ignored_non_PSR_FITS'])
         for record in planning['files']:
             print(record['source'], '->', record['output'])

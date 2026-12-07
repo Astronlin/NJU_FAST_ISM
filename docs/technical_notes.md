@@ -25,11 +25,67 @@ selection; batch commands save results for the loaded selection.
 | `science_timestamp_reference = "start"` | Raw SCI `UTOBS` marks the integration start; use `UTOBS + EXPOSURE/2` |
 | `science_timestamp_reference = "midpoint"` | Raw SCI timestamps already mark integration centres |
 | `n_t_cal` | Time smoothing of ON−OFF while constructing the temperature reference |
-| `n_t_apply` | Separate time smoothing of Tpsr before interpolation to SCI times |
+| `n_t_apply` | Separate time smoothing of Tsys before interpolation to SCI times |
+| `remove_crafts_cal = false` | Optional mean CAL subtraction using extracted CRAFTS CAL and matched `Tcal` |
+
+The pointing model follows the telescope trajectory and cabin telemetry. The
+calibration reference follows the recorded CAL backend and sampling convention.
+An OTF scan with the CRAFTS high-cadence PSRFITS layout and timing can use
+the same extractor as a drift scan. Both extracted PSRFITS CAL and imported
+Tsys FITS feed the main package's SCI/Tsys gain transfer. The reference stage
+records the selected source and gain method in its provenance.
 
 Calibration, pointing and Doppler correction use the same effective SCI time.
 Original FITS timestamps stay unchanged. Coordinate records and cube keywords
 `SCITIME`, `RAWTIME` and `TIMEOFF` record the convention.
+
+When enabled, `remove_crafts_cal` adds duty-cycle-weighted Tcal at each
+frequency to the interpolated PSR OFF temperature used to fit the spectral
+gain, then subtracts the same mean CAL spectrum from the calibrated native
+channels. This assumes the standard CRAFTS 5/12 duty cycle (ON/OFF clock
+counts 20480/28672) and an additive diode signal. The existing 1.2 correction
+to the extracted ON−OFF remains part of the PSR temperature reference.
+Random noise from the diode is still part of the recorded integration.
+The reference and gain records retain the term used, and cube headers record
+`CALSUB` and `CALDUTY`.
+
+### External temperature references
+
+For an observation with its own diode recording and timing, determine
+`P_ON` and the time-matched `P_OFF` according to that acquisition mode.
+Normalize them to a common power scale first. For a linear detector at the
+same gain, the diode response gives
+`Tsys_OFF = Tcal × P_OFF / (P_ON − P_OFF)`.
+Use the diode temperature for the corresponding feed, polarization, frequency,
+and high or low setting. The CRAFTS PSRFITS duty correction belongs to its
+own extractor convention. The `TSYS_PSR` FITS column name is used for all
+compatible temperature references.
+
+FISH reads `<tsys_root>/<SCAN>/<Mxx>/Tsys.fits` after `set tsys_root DIRECTORY`
+and `go where`. To build a file from arrays, use
+`fastfish.calibration.reference.write_tsys_reference(path, mjd, frequency_mhz, temperature_K)`.
+
+| Field | Convention |
+| --- | --- |
+| `MJD` in HDU 2 | Strictly increasing UTC MJD integration midpoints that bracket SCI times |
+| `TSYS_PSR` in HDU 2 | Kelvin, ordered (time, polarization, frequency), AA first and BB second. NaN marks invalid reference data |
+| `OBSNCHAN`, `OBSFREQ`, `OBSBW` in HDU 0 and `CHAN_BW` in HDU 1 | Uniform, ascending topocentric grid in MHz. The first channel center is `OBSFREQ − OBSBW/2` in this format |
+
+The supplied reference must be appropriate for FISH's spectral gain transfer,
+which uses SCI power divided by the reference temperature outside excluded
+channels. If the spectrometer records distinct ON/OFF samples and you derive a direct gain from them,
+applying that gain directly is a separate calibration strategy. Feeding its
+OFF temperatures back into gain transfer can change the result. The SCI
+file selection defines the science rows. For an alternating diode series
+that uses OFF-only science, supply the selected OFF spectra with their
+midpoint times and normal SCI frequency metadata.
+
+The reference stage uses `n_t_apply` on the supplied temperature series.
+The gain fit uses positive reference values after smoothing.
+`n_t_cal` applies when generating a temperature series from extracted CRAFTS
+CAL. Reference metadata and diagnostics record the imported file and its
+modification time and size. Baseline, table generation and gridding are
+the same as for an internally derived reference.
 
 ## Baseline components
 
@@ -192,17 +248,19 @@ transforms the resulting pointing from AltAz to ICRS. Models using complete
 pose use nominal radio-refraction conditions of 925 hPa, 15 °C and 80%
 relative humidity.
 
-For comparison, `reconstruct_pointing(..., full_cabin=False)` with complete
+For comparison, `set full_cabin false` before `go where` with complete
 telemetry uses `spherical_pose`. It places the original FISH angular offsets
 on great circles from M01 and orients the pattern using the projected
 M01-to-M02 axis. When all three pose columns are absent, the default uses
 `spherical_legacy`, which approximates sky rotation with the mechanical
 angle. Use the complete spreadsheet if only some pose columns are present.
-Pass `full_cabin=True` in Python to require complete pose telemetry.
+Use `set full_cabin true` to require complete pose telemetry or leave it
+unset (`null`) for automatic selection. Python callers can pass the same
+setting to `reconstruct_pointing`.
 
 The scan-level model is recorded in `selection.json` under `pointing_models`
 and in the cube FITS keyword `PTGMODE`. Coordinate cache keys include the
-pointing code and telemetry fingerprints. To recompute a previous observation,
+pointing setting, code and telemetry fingerprints. To recompute a previous observation,
 start a new session and run `go where`.
 
 [FISH implementation](../src/fastfish/pointing/coordinates.py)

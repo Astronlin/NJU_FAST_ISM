@@ -46,6 +46,7 @@ small teaching cube. The cube shows one short beam track and is for practice.
 ## Find the right guide
 
 - [Documentation index](docs/README.md): user, parameter and developer guides.
+- [Choose and download a Tcal reference](Tcal/README.md) for your observation.
 - [中文简明指南 PDF](docs/FISH_原始数据到立方体_中文简明指南.pdf): a short printable workflow.
 - [Detailed online tutorial](https://astronlin.github.io/tutorials/fish-calibration/detailed.html): step-by-step viewer and terminal use.
 - [AI assistant guide · 中文 / English](let_agent_read.md): task setup, commands and source map.

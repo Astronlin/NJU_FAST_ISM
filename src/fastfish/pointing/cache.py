@@ -22,17 +22,19 @@ def context(project,sheets):
         telemetry={scan:dict(path=str(Path(p).resolve()),sha256=digest(p)) for scan,p in sheets.items()})
 
 
-def candidate(project,scan,beam,entry,common):
+def candidate(project,scan,beam,entry,common,*,full_cabin=None):
     path=Path(entry['path']).resolve();stat=path.stat()
     signature=dict(schema=common['schema'],project=common['project'],code=common['code'],versions=common['versions'],leap_seconds_sha256=common['leap_seconds_sha256'],telemetry=common['telemetry'][scan],scan=scan,beam=beam,
         science=dict(path=str(path),size=stat.st_size,mtime_ns=stat.st_mtime_ns,ctime_ns=stat.st_ctime_ns,metadata=dict(entry,path=str(path))))
+    if full_cabin is not None:
+        signature['full_cabin'] = full_cabin
     key=hashlib.sha256(json.dumps(signature,sort_keys=True).encode()).hexdigest()
     folder=Path(project)/'fish_runs'/'cache'/'coordinates'/key[:2]
     return dict(path=str(folder/(key+'.npz')),manifest=str(folder/(key+'.json')),signature=signature)
 
 
 def lookup(cache):
-    from fastfish.pointing.coordinates import CABIN_POSE, SPHERICAL_LEGACY
+    from fastfish.pointing.coordinates import CABIN_POSE, SPHERICAL_LEGACY, SPHERICAL_POSE
 
     try:
         path = Path(cache['path'])
@@ -44,7 +46,10 @@ def lookup(cache):
         model = record['pointing_model']
         if not isinstance(kept, int) or not 0 <= kept <= rows or excluded != rows-kept:
             return None
-        if model not in (CABIN_POSE, SPHERICAL_LEGACY):
+        full_cabin = cache['signature'].get('full_cabin')
+        allowed = {None: (CABIN_POSE, SPHERICAL_LEGACY), True: (CABIN_POSE,),
+                   False: (SPHERICAL_POSE, SPHERICAL_LEGACY)}
+        if model not in allowed[full_cabin]:
             return None
         return dict(coordinates=str(path), kept=kept, excluded=excluded,
                     pointing_model=model, cached=True, peak_rss_kib=0)

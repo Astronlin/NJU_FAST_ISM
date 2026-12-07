@@ -629,7 +629,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
             self.bottom.enableAutoRange(axis='y')
         prepared=self.prepared_draw();reference=prepared['reference'];self.update_masks(reference)
         label='MJD' if reference else 'LSRK velocity';units=None if reference else 'km/s'
-        top_title = ('Tpsr · raw / smoothed' if reference else 'Raw SCI counts · '+self.pol.currentText()
+        top_title = ('Tsys reference · raw / smoothed' if reference else 'Raw SCI counts · '+self.pol.currentText()
                      if s=='Apply calibration' else s+' · '+self.pol.currentText())
         if reference:
             top_title += self.show_reference_selection(d, new_stage)
@@ -637,15 +637,15 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.top.setLabel('left','Raw SCI counts' if s=='Apply calibration' else 'Temperature',units=None if s=='Apply calibration' else 'K')
         self.bottom.setLabel('left','Temperature',units='K')
         for sample,label_item in self.top.legend.items:
-            if sample.item is self.curves[0]:label_item.setText('Raw SCI counts' if s=='Apply calibration' else 'Raw Tpsr' if reference else 'Observed')
+            if sample.item is self.curves[0]:label_item.setText('Raw SCI counts' if s=='Apply calibration' else 'Raw Tsys' if reference else 'Observed')
         for sample,label_item in self.bottom.legend.items:
-            if sample.item is self.corrected:label_item.setText('Calibrated (K)' if s=='Apply calibration' else 'Smoothed Tpsr' if reference else 'Corrected (K)')
+            if sample.item is self.corrected:label_item.setText('Calibrated (K)' if s=='Apply calibration' else 'Smoothed Tsys' if reference else 'Corrected (K)')
         self.set_prepared_spectrum(self.curves[0],prepared['observed'])
         self.curves[1].setData(*prepared['model'],stepMode=None);self.curves[1].setVisible(s!='Apply calibration')
         for sample,label_item in self.top.legend.items:
             if sample.item is self.curves[1]:
-                sample.setVisible(s!='Apply calibration');label_item.setVisible(s!='Apply calibration');label_item.setText('Smoothed Tpsr' if reference else 'Total baseline')
-        self.top.setToolTip('Band medians are diagnostic summaries; Tpsr smoothing is per frequency channel.' if reference else period_warning(self.state.get('fit_report',{})) if s=='Baseline' else '')
+                sample.setVisible(s!='Apply calibration');label_item.setVisible(s!='Apply calibration');label_item.setText('Smoothed Tsys' if reference else 'Total baseline')
+        self.top.setToolTip('Band medians are diagnostic summaries; Tsys smoothing is per frequency channel.' if reference else period_warning(self.state.get('fit_report',{})) if s=='Baseline' else '')
         # Retain graphics and legend entries when switching point or style.
         for i,(name,pair) in enumerate(prepared['components']):
             if i==len(self.component_curves):
@@ -662,7 +662,7 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.set_prepared_spectrum(self.corrected,prepared['corrected'])
         self.top.setLabel('bottom',label,units=units);self.bottom.setLabel('bottom',label,units=units)
         title = ('Calibrated temperature · '+self.pol.currentText() if s=='Apply calibration'
-                 else 'Smoothed Tpsr' if reference else 'Baseline-subtracted spectrum')
+                 else 'Smoothed Tsys' if reference else 'Baseline-subtracted spectrum')
         self.plot_title(self.bottom, title)
         self.marker.setData([self.ra[self.state['index']]],[self.dec[self.state['index']]])
         if s=='Baseline' and self.state.get('fit_report',{}).get('at_search_boundary'):self.plot_title(self.top,self.top.titleLabel.text+' · period at limit')

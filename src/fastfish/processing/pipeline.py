@@ -23,15 +23,13 @@ from astropy.wcs import WCS
 from fastfish.io.fits_stream import fixed_table, spectral_metadata,contiguous_rows
 from fastfish.pointing.coordinates import reconstruct_pointing
 from fastfish.pointing.doppler import frequency_scales
-from fastfish.calibration.reference import reference_slice, telemetry_cache, smoothing_rows
-from fastfish.processing.spectral import (frequency_gain, affine_overlap_rebin,
-                                  gaussian_to_fwhm, affine_linear)
-from fastfish.rfi.detection import (C, learn_priors, track_intervals, frequency_mask,
-                           fit_linear_anchors)
-from fastfish.baseline.broad import fit_global_broad
+from fastfish.calibration.reference import check_reference_file, reference_smoothing_rows, telemetry_cache
+from fastfish.processing.spectral import frequency_gain, output_grid, resample
+from fastfish.rfi.detection import C, learn_priors, track_intervals
 from fastfish.baseline.windows import normalize_windows
-from fastfish.processing.preview import fit_polarization_baselines, output_grid, local_polarization_mean, resample
-from fastfish.calibration.extracted import read_reference, reference_bounds
+from fastfish.baseline.broad import fit_polarization_baselines, local_polarization_mean
+from fastfish.calibration.extracted import (CRAFTS_DUTY, cal_subtraction_enabled, mean_cal_spectrum,
+                                            read_reference, reference_bounds, temperature_interpolator)
 from fastfish.rfi.catalog import load_catalog, catalog_path, profile_priors, validate_catalog
 
 STEPS = ('inventory', 'pointing', 'rfi', 'reduce', 'grid', 'combine', 'validate')
@@ -61,13 +59,13 @@ def source_hash():
 def configure(path):
     path = Path(path).resolve()
     cfg = read(path)
+    cal_subtraction_enabled(cfg)
     from fastfish.acceleration.runtime import options,info
     cfg.setdefault('gpu',False);options(cfg)
     if cfg['gpu']:print('GPU:',info(cfg),flush=True)
     cfg['baseline_exclusions_kms']=normalize_windows(cfg.get('baseline_exclusions_kms',[]))
-    cfg['n_t_apply']=smoothing_rows(cfg.get('n_t_apply',cfg.get('n_t',10)))
-    cfg.pop('n_t',None)
-    cfg['n_t_cal']=smoothing_rows(cfg.get('n_t_cal',10))
+    cfg['n_t_cal'], cfg['n_t_apply'] = reference_smoothing_rows(cfg)
+    cfg.pop('n_t', None)
     if 'rfi_priors' in cfg:
         raise ValueError('Move inline rfi_priors into a shared catalog profile; use rfi_catalog and rfi_profile')
     reference_path = catalog_path(cfg.get('rfi_catalog', 'packaged'), path.parent)
@@ -119,6 +117,7 @@ def inventory(cfg, root):
     for item in items:
         if item['scan'] not in cfg['scans']:
             raise ValueError('Unexpected scan in inventory')
+        check_reference_file(item)
         if not Path(item['reference']).is_file():
             if not cfg.get('extracted_cal_root') or not Path(cfg.get('tcal_path','')).is_file():
                 raise FileNotFoundError(item['reference'])
@@ -129,7 +128,7 @@ def inventory(cfg, root):
             if entry['channels'] % 128 or not np.isclose(entry['native_df_hz'], cfg['native_df_hz'], rtol=1e-8):
                 raise ValueError('Unexpected native frequency grid')
             bounds[item['scan']].extend(entry['mjd_first_last'])
-        records.append(dict(scan=item['scan'], beam=item['beam'], reference=item['reference'], files=entries))
+        records.append(dict(item, files=entries))
         print('INVENTORY', item['scan'], item['beam'], len(entries), flush=True)
     dump(root / 'inventory.json', dict(items=records, bounds=bounds, raw_psr_required=False))
     return dict(scan_beams=len(records), sci_files=sum(len(x['files']) for x in records))
@@ -169,9 +168,11 @@ def _auto_header(ra, dec, pixel_arcmin, frame='icrs', margin_pixels=None):
 
 def pointing(cfg, root):
     inv = read(root / 'inventory.json'); telemetry = {}; models = {}
+    full_cabin = cfg.get('full_cabin')
     for scan in cfg['scans']:
         limits = inv['bounds'][scan]
-        info = telemetry_cache(scan, cfg['pointing'][scan], min(limits), max(limits), root / 'pointing_cache')
+        info = telemetry_cache(scan, cfg['pointing'][scan], min(limits), max(limits), root / 'pointing_cache',
+                               full_cabin=full_cabin)
         models[scan] = info['pointing_model']
         with np.load(info['path']) as f:
             telemetry[scan] = pd.DataFrame({k: f[k] for k in f.files})
@@ -181,7 +182,8 @@ def pointing(cfg, root):
         tlo, thi = reference_bounds(item,cfg)
         for entry in item['files']:
             _, t = spectral_metadata(entry['path'], read_times=True,time_reference=cfg.get('science_timestamp_reference','start'))
-            ra, dec = reconstruct_pointing(t, telemetry[item['scan']], beam=int(item['beam'][1:]))
+            ra, dec = reconstruct_pointing(t, telemetry[item['scan']], beam=int(item['beam'][1:]),
+                                          full_cabin=full_cabin)
             good = np.isfinite(ra) & np.isfinite(dec) & (t >= tlo) & (t <= thi)
             if cfg.get('header'):
                 x, y = WCS(cfg['header']).all_world2pix(*map_coordinates(ra,dec,cfg.get('coordinate_frame','icrs')), 0); m = cfg['spatial_margin_pixels']
@@ -201,7 +203,7 @@ def pointing(cfg, root):
             all_ra.append(ra[ids]); all_dec.append(dec[ids])
             contexts.append(dict(entry=entry, coordinates=str(out)))
         if contexts:
-            selections.append(dict(scan=item['scan'], beam=item['beam'], reference=item['reference'], files=contexts))
+            selections.append(dict(item, files=contexts))
     if not selections:
         raise ValueError('No supported spectra in the requested footprint/reference times')
     hdr = cfg.get('header') or _auto_header(np.concatenate(all_ra), np.concatenate(all_dec), cfg['pixel_arcmin'],cfg.get('coordinate_frame','icrs'))
@@ -236,13 +238,16 @@ def identify_rfi(cfg, root):
                 jj = np.unique(np.linspace(0, len(coords['ids'])-1, 8).astype(int))
                 ids = coords['ids'][jj]; mjd = coords['mjd'][jj]; fac = coords['frequency_scale'][jj]
             pack=read_reference(item,mjd.min(),mjd.max(),f,cfg)
-            from scipy.interpolate import interp1d
-            ref=interp1d(pack['mjd'],pack['smoothed'],axis=0,bounds_error=True);cf=pack['frequency_ghz']
+            ref=temperature_interpolator(pack);cf=pack['frequency_ghz']
+            mean_cal=mean_cal_spectrum(pack,f)
             with fixed_table(ctx['entry']['path']) as (table, _):
                 raw = table['DATA'][ids, :, :2].astype(float)
             protected = [((1-700/C)*cfg['rest_freq_ghz'], (1+700/C)*cfg['rest_freq_ghz'])]
             gain, _ = frequency_gain(raw, f, ref(mjd), cf, excluded_ranges=protected, degree=cfg['gain_degree'])
-            profiles.extend((raw/gain).reshape(len(ids), -1, 128, 2).mean(axis=2))
+            pol=raw/gain
+            if mean_cal is not None:
+                pol-=mean_cal
+            profiles.extend(pol.reshape(len(ids), -1, 128, 2).mean(axis=2))
             scales.extend(fac); labels.extend([item['scan']+'/'+item['beam']]*len(ids))
         priors = learn_priors(np.asarray(profiles), common.reshape(-1, 128).mean(axis=1),
                               np.asarray(scales), labels, cfg['rest_freq_ghz'],
@@ -273,8 +278,8 @@ def _reduce_item(job):
         with np.load(ctx['coordinates']) as c:
             times.extend([float(c['mjd'][0]), float(c['mjd'][-1])])
     pack=read_reference(item,min(times),max(times),f,cfg)
-    from scipy.interpolate import interp1d
-    ref=interp1d(pack['mjd'],pack['smoothed'],axis=0,bounds_error=True);cf=pack['frequency_ghz']
+    ref=temperature_interpolator(pack);cf=pack['frequency_ghz']
+    mean_cal=mean_cal_spectrum(pack,f)
     products = []; marked = 0; rows = 0; interval_records = []
     for ctx in item['files']:
         if not np.array_equal(f, _frequency(ctx['entry'])):
@@ -295,6 +300,8 @@ def _reduce_item(job):
                 masks = [((1-700/C)*cfg['rest_freq_ghz'],(1+700/C)*cfg['rest_freq_ghz'])]+[(a/1000,b/1000) for a,b in intervals]
                 gain, _ = frequency_gain(raw,f,ref(coords['mjd'][sl]),cf,excluded_ranges=masks,degree=cfg['gain_degree'])
                 calibrated_pol = raw/gain
+                if mean_cal is not None:
+                    calibrated_pol-=mean_cal
                 calibrated = calibrated_pol.mean(axis=2)
                 vv = (1-f[None,:]*fac[:,None]/cfg['rest_freq_ghz'])*C
                 if cfg['baseline']:
@@ -304,19 +311,12 @@ def _reduce_item(job):
                 else:
                     residual = calibrated; report = dict(baseline=False)
                     coeff = alt = np.zeros((len(fac),2,2))
-                flag = frequency_mask(f,intervals,half_channel=cfg['native_df_hz']/2e6).astype(float)
-                quality = np.broadcast_to(flag,residual.shape)
-                if cfg['spectral_mode']=='rebin':
-                    values = affine_overlap_rebin(residual,f,q,fac,axis=1,min_coverage=1.)[0]
-                    fraction = affine_overlap_rebin(quality,f,q,fac,axis=1,min_coverage=1.)[0]
-                else:
-                    values = affine_linear(gaussian_to_fwhm(residual,cfg['n_g'],cfg['native_fwhm_chan']),f,q,fac,axis=1)
-                    # Propagate marks through the same Gaussian and interpolation response.
-                    fraction = affine_linear(gaussian_to_fwhm(quality,cfg['n_g'],cfg['native_fwhm_chan']),f,q,fac,axis=1)
-                if not np.isfinite(values).all() or not np.isfinite(fraction).all():
-                    raise ValueError('Unsupported/nonfinite output: '+stem)
-                vout=(1-q/cfg['rest_freq_ghz'])*C
-                buffers['data'][sl]=values; buffers['rfi'][sl]=np.clip(fraction,0,1)
+                try:
+                    values, fraction = resample(residual, f, fac, intervals, cfg, q)
+                except ValueError as exc:
+                    raise ValueError(f'Unable to resample {stem}: {exc}') from exc
+                buffers['data'][sl] = values
+                buffers['rfi'][sl] = fraction
                 delta_native=local_polarization_mean(coeff,vv,cfg['local_fit_kms'])-local_polarization_mean(alt,vv,cfg['alternative_fit_kms'])
                 buffers['delta'][sl]=resample(delta_native,f,fac,intervals,cfg,q)[0]
                 marked += int((fraction>0).sum())
@@ -433,6 +433,9 @@ def _header(cfg, selection):
         h.add_history('Ordered configurable components; fit/subtract only within each component range. See saved recipe.json for exact functions and ranges.')
     h['GPU']=bool(cfg.get('gpu',False));h['COMPUTE']='TORCH-CUDA-FP64' if cfg.get('gpu',False) else 'NUMPY-SCIPY-FP64'
     h['GRIDMETH']=('EXACT-SPHERE','Spherical Gaussian with 3-sigma support')
+    if cal_subtraction_enabled(cfg):
+        h['CALSUB']=(True,'Mean CRAFTS noise-diode temperature subtracted')
+        h['CALDUTY']=(CRAFTS_DUTY,'Time fraction with noise diode on')
     if cfg.get('teaching_example'):
         h['TEACHING'] = (True, 'Single-beam demonstration cube')
         h.add_history('Teaching example: 32 Sun17_A_01/M01 spectra along one short track.')

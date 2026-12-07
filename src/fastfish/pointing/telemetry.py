@@ -62,7 +62,7 @@ def telemetry_rows(path):
                 yield row
 
 
-def telemetry_cache(scan,sheet,tmin,tmax,cache_dir):
+def telemetry_cache(scan,sheet,tmin,tmax,cache_dir,*,full_cabin=None):
     out=Path(cache_dir)/(scan+'.npz');out.parent.mkdir(parents=True,exist_ok=True)
     lower=(Time(tmin,format='mjd')+8*u.hr-5*u.s).iso;upper=(Time(tmax,format='mjd')+8*u.hr+5*u.s).iso
     data={}
@@ -75,7 +75,7 @@ def telemetry_cache(scan,sheet,tmin,tmax,cache_dir):
             for k, value in row.items():data.setdefault(k, []).append(value)
     finally:rows.close()
     if len(data.get('SysTime', ()))<2:raise ValueError('No matching telemetry: '+scan)
+    model = pointing_model(data, full_cabin=full_cabin)
     arrays={k:np.asarray(v,dtype=str if k=='SysTime' else float) for k,v in data.items()};np.savez_compressed(out,**arrays)
-    model = pointing_model(data)
     print('TELEMETRY',scan,len(data['SysTime']),model,flush=True)
     return dict(path=str(out),rows=len(data['SysTime']),sha256=digest(out),pointing_model=model,source=str(sheet),source_bytes=Path(sheet).stat().st_size,system_time_first_last=[data['SysTime'][0],data['SysTime'][-1]])

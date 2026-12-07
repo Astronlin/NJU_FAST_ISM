@@ -20,20 +20,21 @@ def rebin(array,rebin_n=2):
 
     return array_rebin
 
-def timebin(onoff,cal_mjd,n):
-    onoff_rebin   = []
-    cal_mjd_rebin = []
-    nsubint = len(cal_mjd)
-    nbin    = nsubint//n
-    for i in range(nbin):
-        #print(i*n,i*n+n)
-        onoff_rebin.append(np.nanmedian(onoff[i*n:i*n+n],axis=0))
-        cal_mjd_rebin.append(np.nanmedian(cal_mjd[i*n:i*n+n]))
-        # maybe it doesn't matter whether we choose mean/median in time?
-    if nsubint%n != 0:
-        onoff_rebin.append(np.nanmedian(onoff[-(nsubint%n):],axis=0))
-        cal_mjd_rebin.append(np.nanmedian(cal_mjd[-(nsubint%n):]))
-    onoff_rebin   = np.array(onoff_rebin)
-    cal_mjd_rebin = np.array(cal_mjd_rebin)
-    return onoff_rebin,cal_mjd_rebin
+# Kept for reference. The current pipeline has no callers.
+# def timebin(onoff,cal_mjd,n):
+#     onoff_rebin   = []
+#     cal_mjd_rebin = []
+#     nsubint = len(cal_mjd)
+#     nbin    = nsubint//n
+#     for i in range(nbin):
+#         #print(i*n,i*n+n)
+#         onoff_rebin.append(np.nanmedian(onoff[i*n:i*n+n],axis=0))
+#         cal_mjd_rebin.append(np.nanmedian(cal_mjd[i*n:i*n+n]))
+#         # maybe it doesn't matter whether we choose mean/median in time?
+#     if nsubint%n != 0:
+#         onoff_rebin.append(np.nanmedian(onoff[-(nsubint%n):],axis=0))
+#         cal_mjd_rebin.append(np.nanmedian(cal_mjd[-(nsubint%n):]))
+#     onoff_rebin   = np.array(onoff_rebin)
+#     cal_mjd_rebin = np.array(cal_mjd_rebin)
+#     return onoff_rebin,cal_mjd_rebin
 

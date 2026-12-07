@@ -42,6 +42,8 @@ _FEEDS = (
 
 def pointing_model(columns, *, full_cabin=None):
     """Select the pointing model for the available telemetry."""
+    if full_cabin is not None and type(full_cabin) is not bool:
+        raise ValueError('full_cabin must be true, false or null')
     available = set(POSE_COLUMNS).intersection(columns)
     if not available:
         if full_cabin:
@@ -192,8 +194,9 @@ def xyz2celestial(specfits,xyztable,beam=1,plot=False,psrflag=False):
         plt.savefig(rootname+'_scan.pdf',format='pdf',bbox_inches='tight')
         plt.close()
 
-def dp_tracking():
-
-    ## This part is under construction.
-
-    print('Star tracking.')
+# Kept for reference. The current pipeline has no callers.
+# def dp_tracking():
+#
+#     ## This part is under construction.
+#
+#     print('Star tracking.')

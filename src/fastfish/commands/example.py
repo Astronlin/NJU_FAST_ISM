@@ -10,7 +10,7 @@ import numpy as np
 from astropy.io import fits
 import hashlib
 from fastfish._paths import PROJECT_ROOT
-from fastfish.commands.shell import defaults, validate_params
+from fastfish.processing.settings import defaults, validate_params
 from fastfish.io.fits_stream import spectral_metadata
 from fastfish.processing.session import write_session
 

@@ -15,6 +15,7 @@ Start with one workflow, then use the references for individual questions.
 | Configure RFI search | [RFI catalogue](rfi_reference.md) |
 | Decide whether to use CUDA | [GPU guide](gpu.md) |
 | Identify the Tcal reference | [Tcal README](../Tcal/README.md) |
+| 理解 CAL 差谱、温标与约 1.1 MHz 残差 | [频带定标诊断记录](calibration_bandpass_zh.md) |
 | Use the FISH logo | [Branding](branding/README.md) |
 
 Commands labelled **system terminal** run in your operating-system shell.

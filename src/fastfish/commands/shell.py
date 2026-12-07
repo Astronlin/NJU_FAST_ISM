@@ -1,71 +1,28 @@
 """CLASS-inspired command prompt for the shared FAST reduction engine."""
 from fastfish._paths import PROJECT_ROOT
 from pathlib import Path
-import argparse,cmd,fcntl,json,os,shlex,signal,socket,subprocess,sys,time,webbrowser
+import argparse,cmd,fcntl,json,os,shlex,socket,subprocess,sys,time,webbrowser
 import numpy as np
+from fastfish.calibration.extracted import calibration_info
 from fastfish.processing.session import is_teaching_example,read_session,write_session
-from fastfish.calibration.reference import smoothing_rows
-from fastfish.baseline.windows import normalize_windows
-from fastfish.baseline.components import default_components,normalize_components
-from fastfish.processing.pipeline import dump,source_hash
-from fastfish.processing.preview import PreviewDataset,output_grid
+from fastfish.processing.jobs import (
+    active_job, job_output, job_running, job_snapshot, launch_stage, stage_complete, stop_stage,
+)
+from fastfish.processing.pipeline import dump, source_hash
+from fastfish.processing.preview import PreviewDataset
+from fastfish.processing.settings import PROJECT_SETUP_KEYS, defaults, validate_params
+from fastfish.processing.spectral import output_grid
 from fastfish.processing.stages import cube_table_path, stage_path
 
 class Parser(argparse.ArgumentParser):
     def error(self,message):raise ValueError(message)
-
-def defaults(cfg):
-    return dict(gpu=cfg.get('gpu',False),baseline_components=default_components(cfg),n_t_cal=cfg.get('n_t_cal',10),n_t_apply=cfg.get('n_t_apply',cfg.get('n_t',10)),baseline=cfg.get('baseline',True),protect_kms=cfg['protect_kms'],local_fit_kms=cfg['local_fit_kms'],baseline_exclusions_kms=cfg.get('baseline_exclusions_kms',[]),spectral_mode=cfg['spectral_mode'],n_b=cfg['n_b'],n_g=cfg['n_g'],native_fwhm_chan=cfg['native_fwhm_chan'],velocity_range_kms=cfg['velocity_range_kms'])
-
-def validate_params(cfg,params):
-    p=dict(params);p.setdefault('gpu',cfg.get('gpu',False))
-    from fastfish.acceleration.runtime import options
-    options(dict(cfg,**p))
-    p['baseline_components']=normalize_components(p.get('baseline_components',default_components(dict(cfg,**p))));p['n_t_cal']=smoothing_rows(p['n_t_cal']);p['n_t_apply']=smoothing_rows(p['n_t_apply'])
-    limit=cfg.get('reference_context_max_rows')
-    if limit is not None and max(p['n_t_cal'],p['n_t_apply'])>int(limit):
-        raise ValueError('This extracted reference supports smoothing windows up to %d timestamps; obtain more CAL context for larger windows'%int(limit))
-    if not isinstance(p['baseline'],bool):raise ValueError('baseline must be true or false')
-    if not np.isfinite(p['protect_kms']) or p['protect_kms']<0:raise ValueError('Protected H I half-width must be finite and nonnegative')
-    p['baseline_exclusions_kms']=normalize_windows(p['baseline_exclusions_kms'])
-    if p['spectral_mode'] not in ('rebin','gaussian'):raise ValueError('spectral_mode must be rebin or gaussian')
-    if int(p['n_b'])!=p['n_b'] or p['n_b']<1:raise ValueError('n_b must be a positive integer')
-    if not np.isfinite([p['n_g'],p['native_fwhm_chan']]).all() or p['native_fwhm_chan']<=0 or p['n_g']<p['native_fwhm_chan']:raise ValueError('Invalid Gaussian widths')
-    p['n_b']=int(p['n_b'])
-    for key in ('protect_kms','local_fit_kms','n_g','native_fwhm_chan'):p[key]=float(p[key])
-    p['velocity_range_kms']=list(map(float,p['velocity_range_kms']))
-    output_grid(dict(cfg,**p));return p
-
-def owned_process(pid,module,identity):
-    try:
-        proc=Path('/proc')/str(int(pid))/'cmdline'
-        if proc.exists():
-            text=proc.read_bytes().replace(b'\0',b' ').decode();return module in text and str(identity) in text
-        if sys.platform!='linux':
-            text=subprocess.check_output(['/bin/ps','-p',str(int(pid)),'-o','args='],text=True,timeout=5)
-            return module in text and str(identity) in text
-    except (OSError,ValueError,TypeError,subprocess.SubprocessError):pass
-    return False
-
-def stage_complete(root,folder,require_current_status=False):
-    """A pre-validation cube summary is not a successful stage checkpoint."""
-    root,folder=Path(root),Path(folder)
-    if not (folder/'summary.json').is_file():return False
-    status=json.loads((root/'status.json').read_text()) if (root/'status.json').is_file() else {}
-    current=status.get('output')==str(folder)
-    if current and status.get('state')!='complete':return False
-    if require_current_status and not current:return False
-    recipe=json.loads((folder/'recipe.json').read_text()) if (folder/'recipe.json').is_file() else {}
-    if recipe.get('validate',False):
-        path=folder/'validation.json'
-        if not path.is_file() or json.loads(path.read_text()).get('passed') is not True:return False
-    return True
 
 class FishShell(cmd.Cmd):
     prompt='fish> '
     intro='FISH · FAST spectral reduction. Type help. Inspection is read-only; STAGE run processes the loaded selection.'
     def __init__(self,port=8767,viewer="qt"):
         super().__init__();self.viewer=viewer;self.project=None;self.path=None;self.port=port;self.ds=None;self.preview_process=None
+        self.stage_process = None
     def emptyline(self):pass
     def default(self,line):raise ValueError('Unknown command: '+line+'. Type help.')
     def _stop_preview(self):
@@ -235,9 +192,7 @@ class FishShell(cmd.Cmd):
         index=s['index']+1 if value=='next' else s['index']-1 if value=='previous' else int(value)
         if not 0<=index<len(d.ra):raise ValueError('Spectrum index outside selection')
         write_session(self.path,dict(index=index));print('Spectrum',index,'RA/Dec',float(d.ra[index]),float(d.dec[index]))
-    PROJECT_SETUP_KEYS = (
-        'tcal_path', 'coordinate_frame', 'workers', 'io_workers', 'pointing_workers',
-    )
+    PROJECT_SETUP_KEYS = PROJECT_SETUP_KEYS
 
     def _set_project_option(self, key, value):
         state = self._state()
@@ -250,6 +205,17 @@ class FishShell(cmd.Cmd):
             if not path.is_file():
                 raise ValueError(f'Tcal file not found: {path}')
             value = str(path)
+        elif key == 'tsys_root':
+            if value is not None:
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError('tsys_root must be a directory path or null')
+                path = (Path(state['project_root']) / Path(value).expanduser()).resolve()
+                if not path.is_dir():
+                    raise ValueError(f'Tsys directory not found: {path}')
+                value = str(path)
+        elif key == 'full_cabin':
+            if value is not None and type(value) is not bool:
+                raise ValueError('full_cabin must be true, false or null')
         elif key == 'coordinate_frame':
             if value not in ('icrs', 'galactic'):
                 raise ValueError('coordinate_frame must be icrs or galactic')
@@ -277,22 +243,30 @@ class FishShell(cmd.Cmd):
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError:
-            if key in ('spectral_mode', 'coordinate_frame', 'tcal_path'):
+            if key in ('spectral_mode', 'coordinate_frame', 'tcal_path', 'tsys_root'):
                 parsed = value.strip()
             else:
                 raise ValueError('Value must be JSON, e.g. 10, true, [-100,100]') from None
         if key in self.PROJECT_SETUP_KEYS:
             self._set_project_option(key, parsed)
-        elif key in self._state()['params']:
+        elif key == 'remove_crafts_cal' or key in self._state()['params']:
             self._set({key: parsed})
         else:
             raise ValueError('Unknown setting: '+key+'. Use settings to list the keys')
 
+    def _calibration_info(self, state, cfg):
+        selection = Path(state['selection'])
+        items = cfg.get('inputs') or ()
+        if not items and selection.is_file():
+            items = json.loads(selection.read_text())['items']
+        return calibration_info(cfg, items)
+
     def do_settings(self,arg):
-        """settings: show session parameters and the project settings used to prepare pointing."""
+        """settings: show session settings, CAL reference source and SCI gain method."""
         state = self._state()
+        cfg = self._cfg()
+        state['calibration'] = self._calibration_info(state, cfg)
         if state.get('project_root'):
-            cfg = self._cfg()
             state['project_settings'] = {key: cfg.get(key) for key in self.PROJECT_SETUP_KEYS}
             state['project_settings']['pointing_workers'] = cfg.get('pointing_workers', 2)
         print(json.dumps(state,indent=2))
@@ -303,8 +277,8 @@ class FishShell(cmd.Cmd):
             print('Start: project DIRECTORY, then file in org_spec/.../*.fits, list, and go where.');return
         s=self._state();print('Session:',self.path);print('Run folder:',s['root'])
         if s.get('pointing_pending'):
-            print('Use settings to inspect defaults. Use set tcal_path, set workers, set io_workers,')
-            print('set pointing_workers or set coordinate_frame before go where.')
+            print('Use set tcal_path with extracted PSRFITS CAL, or set tsys_root for precomputed Tsys files. Use settings to check the reference source and gain method.')
+            print('Set worker counts or coordinate_frame before go where.')
             print('Next: go where to calculate or load the footprint.');return
         print('Inspect: tsyscal → applycal → baseline → table. In Qt, use View or Next step.')
         print('Edit parameters, then Update preview. Reset edits restores the saved session settings.')
@@ -322,7 +296,7 @@ class FishShell(cmd.Cmd):
             self._set(dict(n_t_cal=int(words[0]),n_t_apply=int(words[1])))
         self._view('reference')
     def do_applycal(self,arg):
-        """applycal [run]: inspect calibrated AA/BB, or generate gain-transfer records for all loaded spectra."""
+        """applycal [run]: inspect calibrated AA/BB, or fit and save SCI gains from the selected Tsys reference."""
         self._stage('calibration',arg)
     def do_baseline(self,arg):
         """baseline [run]: inspect/edit independent AA/BB fits, or fit all loaded spectra with the current windows."""
@@ -375,34 +349,29 @@ class FishShell(cmd.Cmd):
         url='http://127.0.0.1:{}/?view={}&revision={}'.format(self.port,view,s['revision']);print('Plot:',url)
         print('For an SSH session, forward this same port to your computer. Plot edits sync to this prompt; reopening a plot refreshes terminal edits.')
         if not os.environ.get('SSH_CONNECTION') and (sys.platform=='darwin' or os.environ.get('DISPLAY')):webbrowser.open(url)
-    def _run(self,stage,validate=False,cube_cell_arcmin=None):
-        s=self._state();d=self._data();params=validate_params(d.cfg,s['params']);root=Path(s['root'])
-        if d.cfg.get('preview_only'):raise ValueError('This compact teaching session supports previews only. Use a full observation project for batch reduction.')
-        teaching = stage == 'cube' and is_teaching_example(s)
-        if stage=='cube' and d.cfg.get('omit_gridding') and not teaching:raise ValueError('Gridding is disabled in this observation configuration.')
-        if params.get('gpu',False):
+    def _run(self, stage, validate=False, cube_cell_arcmin=None):
+        state = self._state()
+        dataset = self._data()
+        params = validate_params(dataset.cfg, state['params'])
+        teaching = stage == 'cube' and is_teaching_example(state)
+        before_start = None
+        if params.get('gpu', False):
             from fastfish.acceleration.runtime import info
-            print('GPU:',json.dumps(info(dict(d.cfg,**params))))
-        dependency={'calibration':'reference','baseline':'calibration','resample':'baseline','cube':'resample'}.get(stage)
+            print('GPU:', json.dumps(info(dict(dataset.cfg, **params))))
         if stage == 'cube':
             params['cube_cell_arcmin'] = cube_cell_arcmin
-            cube_table_path(root, d, params)
-            if teaching:
-                print('Teaching cube: 32 integrations along one short beam track.')
-        elif dependency and not (stage_path(root,dependency,d,params)/'summary.json').is_file():raise ValueError('Complete '+{'reference':'tsyscal','calibration':'applycal','baseline':'baseline','resample':'table'}[dependency]+' run first with these settings')
-        with (root/'.launch.lock').open('a+') as lock:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-            job=root/'active_job.json'
-            if job.exists() and owned_process(json.loads(job.read_text()).get('pid'),'fastfish.native_stages',root/'jobs'):raise ValueError('A job is already running; use status or wait')
-            jobs=root/'jobs';jobs.mkdir(exist_ok=True);key=str(time.time_ns());recipe=jobs/(key+'.json');log=jobs/(key+'.log')
-            if stage == 'cube':
-                write_session(self.path, {'cube_cell_arcmin': cube_cell_arcmin}, s['revision'])
-            dump(recipe,dict(config=s['config'],selection=s['selection'],root=str(root),stage=stage,params=params,source_sha256=source_hash(),catalog_sha256=d.catalog_sha256,validate=validate,teaching_example=teaching))
-            folder = stage_path(root, stage, d, params)
-            dump(root/'status.json', dict(stage=stage, state='queued', output=str(folder)))
-            with log.open('ab') as output:p=subprocess.Popen([sys.executable,'-m','fastfish.native_stages','--recipe',str(recipe)],stdout=output,stderr=subprocess.STDOUT,start_new_session=True,env=dict(os.environ,OPENBLAS_NUM_THREADS='1',OMP_NUM_THREADS='1',MKL_NUM_THREADS='1'))
-            dump(job,dict(pid=p.pid,stage=stage,recipe=str(recipe),log=str(log),output=str(folder)))
-        print('Started',stage,'for',len(d.ra),'spectra; PID',p.pid,'log',log)
+
+            def before_start():
+                write_session(self.path, {'cube_cell_arcmin': cube_cell_arcmin}, state['revision'])
+
+        job, self.stage_process = launch_stage(
+            state['root'], stage, dataset, params,
+            validate=validate, teaching=teaching, before_start=before_start, previous_process=self.stage_process,
+        )
+        if teaching:
+            print('Teaching cube: 32 integrations along one short beam track.')
+        print('Started', stage, 'for', len(dataset.ra), 'spectra; PID', job['pid'], 'log', job['log'])
+
     def _finish_table(self):
         s=self._state();d=self._data();folder=stage_path(s['root'],'resample',d,s['params'])
         if (folder/'summary.json').is_file():
@@ -423,30 +392,41 @@ class FishShell(cmd.Cmd):
                 except ValueError:
                     pass
             print(stage, 'complete' if stage_complete(root,p) else 'pending or failed',p)
-        job=root/'active_job.json'
-        if job.is_file():
-            record=json.loads(job.read_text());print('Job:',record['stage'],'running' if owned_process(record['pid'],'fastfish.native_stages',root/'jobs') else 'not running','log:',record['log'])
-        if (root/'status.json').is_file():print('Progress:',(root/'status.json').read_text().strip())
+        active = active_job(root)
+        if active:
+            job = job_snapshot(root, active, job_output(root, active, d), self.stage_process)
+            print('Job:', job['stage'], 'running' if job['running'] else 'not running', 'log:', job['log'])
+        if (root / 'status.json').is_file():
+            print('Progress:', (root / 'status.json').read_text().strip())
         self._finish_table()
-    def do_wait(self,arg):
+
+    def do_wait(self, arg):
         """wait [SECONDS]: wait for the current background stage; Ctrl-C returns to the prompt without stopping it."""
-        s=self._state();root=Path(s['root']);path=root/'active_job.json'
-        if not path.is_file():print('No job');return
-        job=json.loads(path.read_text());deadline=time.monotonic()+float(arg) if arg.strip() else None
-        while owned_process(job['pid'],'fastfish.native_stages',root/'jobs'):
-            if deadline and time.monotonic()>deadline:print('Still running');return
-            try:time.sleep(.25)
-            except KeyboardInterrupt:print('Job continues; use stop to terminate it.');return
-        recipe=json.loads(Path(job['recipe']).read_text());p=stage_path(root,job['stage'],self._data(),recipe['params'])
-        if not stage_complete(root,p,require_current_status=True):raise RuntimeError('Stage stopped, failed, or did not pass validation. Inspect '+job['log'])
-        self._finish_table();print('Complete:',job['stage'],p)
-    def do_stop(self,arg):
+        root = Path(self._state()['root'])
+        job = active_job(root)
+        if not job:
+            print('No job')
+            return
+        deadline = time.monotonic() + float(arg) if arg.strip() else None
+        while job_running(root, job, self.stage_process):
+            if deadline is not None and time.monotonic() > deadline:
+                print('Still running')
+                return
+            try:
+                time.sleep(.25)
+            except KeyboardInterrupt:
+                print('Job continues; use stop to terminate it.')
+                return
+        folder = job_output(root, job, None if job.get('output') else self._data())
+        if not stage_complete(root, folder, require_current_status=True):
+            raise RuntimeError('Stage stopped, failed, or did not pass validation. Inspect ' + job['log'])
+        self._finish_table()
+        print('Complete:', job['stage'], folder)
+
+    def do_stop(self, arg):
         """stop: terminate only the identified active science job in this run directory."""
-        s=self._state();p=Path(s['root'])/'active_job.json'
-        if p.is_file():
-            job=json.loads(p.read_text())
-            if owned_process(job['pid'],'fastfish.native_stages',Path(s['root'])/'jobs'):os.killpg(job['pid'],signal.SIGTERM);print('Stop requested');return
-        print('No active owned job')
+        print('Stop requested' if stop_stage(self._state()['root'], self.stage_process) else 'No active owned job')
+
     def do_save(self,arg):
         """save FILE: save observation paths, settings and spectrum index as a small JSON session."""
         if not arg.strip():raise ValueError('Usage: save FILE')

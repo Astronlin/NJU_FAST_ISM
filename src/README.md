@@ -23,9 +23,11 @@ Read the module map, follow one spectrum through the execution flow, then use
 | `fastfish/data/` | Shared RFI JSON references and the IERS FITS table. |
 | `fastfish/_compat/` | Aliases for the former flat module names; no scientific implementation. |
 
-The main flow is `commands/shell.py` → `processing/stages.py`, using
-`processing/preview.py` for the same science calculations as interactive previews.
-`processing/pipeline.py` handles cube geometry, gridding, combination and validation.
+The shell and viewers launch and inspect stages through `processing/jobs.py`.
+`processing/stages.py` runs each stage and saves its products. Batch and preview
+both use `calibration/gain.py`, `baseline/` and `processing/spectral.py` for the
+science calculations. `processing/pipeline.py` handles cube geometry, gridding,
+combination and validation. It also contains the standalone `fastfish` runner.
 The Qt interface is `viewer/qt_viewer.py`; `viewer/worker.py` performs the previews
 locally or over SSH. Calibration, baseline, RFI, pointing and FITS algorithms live
 in their corresponding directories. New code should use those organized imports.
@@ -63,13 +65,16 @@ The Qt extra is for the desktop viewer; the web interface uses the separate
 
 ## Read the code in this order
 
-1. `commands/shell.py`: `FishShell`, `defaults`, `validate_params`, `_run`.
-   This translates commands into session changes, previews or batch recipes.
-2. `processing/session.py`: session JSON, revision checks and catalogue loading.
+1. `commands/shell.py` and `processing/jobs.py` translate commands into session
+   edits or stage jobs. Qt uses `processing/workflow.py` to call the same workflow.
+2. `processing/settings.py` defines defaults, validation and stage dependencies.
+   `processing/session.py` manages session JSON, revision checks and catalogues.
 3. `processing/preview.py`: `PreviewDataset` and shared calibration, baseline and
    resampling helpers. This is the bridge between selected input rows and science.
 4. `processing/stages.py`: `fingerprint`, `run_group`, `run_batch`; restartable
-   per-scan/beam records, upstream dependencies and multiprocessing.
+   per-scan/beam records, upstream dependencies and multiprocessing. Start at
+   `run_group` to follow reference building, gain fitting, baseline fitting or
+   resampling to the files written by that stage.
 5. `processing/pipeline.py`: cube geometry, gridding, weighted combination,
    validation, configuration helpers and source hashing.
 6. `viewer/worker.py`, then `viewer/qt_viewer.py`: preview requests/results and
@@ -101,8 +106,8 @@ comparison path; it is not the normal configurable-component viewer workflow.
 | Change labels, layout, dialogs or guidance | `viewer/qt_viewer.py`, `viewer/usability.py` | Small windows, detached settings, both themes. |
 | Change zoom keys or footprint selection | `viewer/keyboard.py`, `viewer/footprint.py` | Rectangle/polygon selection and large point sets. |
 | Add a preview result or array | `viewer/worker.py::preview_arrays` | Qt receiver, stage-specific requests and transport size. |
-| Add a processing parameter | Shell `defaults` / `validate_params` | UI draft/sync, worker application, cache keys and stage fingerprints. |
-| Change gain estimation | `processing/preview.py::calibrate`, `processing/spectral.py::frequency_gain` | Compact saved coefficients and reconstruction. |
+| Add a processing parameter | `processing/settings.py` | UI draft/sync, worker application, cache keys and stage fingerprints. |
+| Change gain estimation | `calibration/gain.py`, `processing/spectral.py::frequency_gain` | Compact saved coefficients and reconstruction. |
 | Change ON/OFF or Tpsr smoothing | `calibration/reference.py`, `calibration/extracted.py`, `calibration/tsys.py` | Distinct `n_t_cal` and `n_t_apply` controls and timestamp boundaries. |
 | Add a baseline function | `baseline/components.py` | Normalization, basis, reconstruction, records and UI editor. |
 | Change RFI search | `rfi/detection.py`, `rfi/catalog.py` | Protected H I, absent priors, AA/BB and mask propagation. |
@@ -152,9 +157,9 @@ has exited.
 ## Example: add a parameter safely
 
 Suppose a new baseline option changes science results. Add its default and type/
-range checks in the shell, carry it through session parameters into the effective
-configuration, then expose it in the corresponding page in `viewer/workflow_ui.py`
-and the stage parameter list in `processing/workflow.py`.
+range checks in `processing/settings.py`, including its stage parameter list.
+Carry it through the session configuration and expose it on the corresponding
+page in `viewer/workflow_ui.py`.
 Include it in relevant preview cache keys and the baseline/downstream stage
 fingerprints in `processing/stages.py`. Check any separate correction path that
 also uses it. A UI-only display option should stay out of science parameters.

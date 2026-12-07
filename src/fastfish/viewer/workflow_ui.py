@@ -11,15 +11,18 @@ from fastfish.processing.workflow import STAGE_COMMANDS, STAGE_PARAMS, setting_c
 
 
 PAGES = (
-    ('project', 'Open data'), ('extract', 'Extract CAL'), ('pointing', 'Footprint'),
+    ('project', 'Open data'), ('extract', 'Extract PSRFITS CAL'), ('pointing', 'Footprint'),
     ('reference', 'Tsys calibration'), ('calibration', 'Apply calibration'),
     ('baseline', 'Baseline'), ('resample', 'Table'), ('cube', 'Cube (xy_map)'),
 )
 
 LABELS = {
-    'tcal_path': 'Tcal FITS file', 'coordinate_frame': 'Map coordinates', 'workers': 'Processing workers',
+    'tcal_path': 'Tcal FITS file', 'tsys_root': 'Existing Tsys folder',
+    'full_cabin': 'Beam pointing model',
+    'coordinate_frame': 'Map coordinates', 'workers': 'Processing workers',
     'io_workers': 'I/O workers', 'pointing_workers': 'Pointing workers', 'gpu': 'Use CUDA',
-    'n_t_cal': 'ON−OFF smoothing (timestamps)', 'n_t_apply': 'Tpsr smoothing (timestamps)',
+    'n_t_cal': 'ON−OFF smoothing (timestamps)', 'n_t_apply': 'Tsys smoothing (timestamps)',
+    'remove_crafts_cal': 'Subtract mean CAL (CRAFTS timing)',
     'baseline': 'Subtract baseline', 'baseline_components': 'Ordered baseline components',
     'protect_kms': 'Protect H I ± km/s', 'local_fit_kms': 'Legacy local half-width (km/s)',
     'baseline_exclusions_kms': 'Extra exclusions (km/s)', 'spectral_mode': 'Resampling method',
@@ -31,6 +34,7 @@ LABELS = {
     'catalog': 'Catalogue JSON or packaged', 'catalog_profile': 'Observation profile',
     'override_cell': 'Override prepared cell size', 'cell': 'Cell (arcmin)', 'validate': 'Validate cube',
 }
+POINTING_MODELS = {'Auto (prefer full cabin)': None, 'Require full cabin': True, 'Spherical offsets': False}
 
 
 class VelocityEditor(QtWidgets.QWidget):
@@ -383,6 +387,7 @@ class WorkflowDialog(QtWidgets.QDialog):
         label = QtWidgets.QLabel(text)
         label.setWordWrap(True)
         self.forms[page].addRow(label)
+        return label
 
     def button(self, page, text, action):
         button = QtWidgets.QPushButton(text)
@@ -397,7 +402,7 @@ class WorkflowDialog(QtWidgets.QDialog):
         self.field('project', 'inputs', 'lines', browse='files')
         self.field('project', 'root', value='~/fish-run')
         self.field('project', 'saved', browse='file')
-        self.note('extract', 'For raw PSRFITS. Start with an extraction plan. Extracted CAL is written under the observation folder.')
+        self.note('extract', 'Uses the CRAFTS high-cadence ON/OFF convention for pulsar-backend PSRFITS. Confirm the timing and phase in the observation record. Start with an extraction plan.')
         self.field('extract', 'project', browse='folder')
         self.field('extract', 'raw', 'lines', browse='files')
         self.field('extract', 'scan')
@@ -405,12 +410,17 @@ class WorkflowDialog(QtWidgets.QDialog):
         self.field('extract', 'dry_run', 'bool', value=True)
         self.note('pointing', 'Project options apply before pointing is calculated.')
         self.field('pointing', 'tcal_path', browse='file')
+        self.field('pointing', 'tsys_root', browse='folder')
+        self.field('pointing', 'full_cabin', 'choice', tuple(POINTING_MODELS))
         self.field('pointing', 'coordinate_frame', 'choice', ('icrs', 'galactic'))
         for key in ('workers', 'io_workers', 'pointing_workers'):
             self.field('pointing', key, 'int', (1, 64))
+        self.reference_notes = {}
         for page in ('reference', 'calibration'):
+            self.reference_notes[page] = self.note(page, '')
             for key in ('n_t_cal', 'n_t_apply'):
                 self.field(page, key, 'int', (1, 100000))
+        self.field('reference', 'remove_crafts_cal', 'bool')
         self.field('calibration', 'catalog', browse='file', value='packaged')
         self.field('calibration', 'catalog_profile')
         self.edit_actions.append(('calibration', self.button('calibration', 'Load catalogue', self.load_catalog)))
@@ -483,7 +493,10 @@ class WorkflowDialog(QtWidgets.QDialog):
                 if kind == 'bool':
                     widget.setChecked(bool(value))
                 elif kind == 'choice':
-                    widget.setCurrentText(str(value))
+                    text = str(value)
+                    if key == 'full_cabin':
+                        text = next(label for label, setting in POINTING_MODELS.items() if setting is value)
+                    widget.setCurrentText(text)
                 elif kind in ('range', 'windows', 'components'):
                     widget.set_value(value)
                 elif kind in ('int', 'number'):
@@ -498,11 +511,20 @@ class WorkflowDialog(QtWidgets.QDialog):
                 widget.blockSignals(False)
 
     def setup_values(self):
-        return {key: value for key, value in self.values('pointing').items() if value != ''}
+        options = self.values('pointing')
+        setup = {key: value for key, value in options.items() if value != ''}
+        setup['full_cabin'] = POINTING_MODELS[options['full_cabin']]
+        if self.snapshot.get('project_settings', {}).get('tsys_root') and not options['tsys_root']:
+            setup['tsys_root'] = None
+        return setup
 
     def stage_values(self, page):
         options = self.values(page)
-        return {key: options[key] for key in STAGE_PARAMS[page] if key in options}
+        hidden = set()
+        sources = self.snapshot.get('calibration', {}).get('reference_sources')
+        if sources == ['precomputed_tsys']:
+            hidden = {'n_t_cal', 'remove_crafts_cal'}
+        return {key: options[key] for key in STAGE_PARAMS[page] if key in options and key not in hidden}
 
     def run_options(self):
         options = self.values('cube')
@@ -681,6 +703,17 @@ class WorkflowDialog(QtWidgets.QDialog):
         action = self.request_kind
         state = response['state']
         self.snapshot = state
+        sources = state.get('calibration', {}).get('reference_sources', [])
+        labels = {'extracted_psrfits_cal': 'Extracted PSRFITS CAL (CRAFTS timing)',
+                  'precomputed_tsys': 'Precomputed Tsys FITS',
+                  'unconfigured': 'Reference input needed'}
+        names = ' / '.join(labels[source] for source in sources if source in labels)
+        self.reference_notes['reference'].setText(f'Reference input · {names}' if names else '')
+        self.reference_notes['calibration'].setText(f'SCI/Tsys gain transfer · {names}' if names else '')
+        use_precomputed = sources == ['precomputed_tsys']
+        for page in self.reference_notes:
+            self.fields[page]['n_t_cal'][0].setEnabled(not use_precomputed)
+        self.fields['reference']['remove_crafts_cal'][0].setEnabled(not use_precomputed)
         self.teaching_cube_note.setVisible(bool(state.get('teaching_example')))
         if (state.get('path'), state.get('cube_cell_arcmin')) != (
                 previous.get('path'), previous.get('cube_cell_arcmin')):
@@ -737,7 +770,9 @@ class WorkflowDialog(QtWidgets.QDialog):
                 self.stack.currentWidget().ensureWidgetVisible(self.cube_plot)
         if state.get('extraction'):
             result = state['extraction']
-            report = f"{result['files']} PSRFITS input files; {result['ignored']} other FITS ignored.\n" + '\n'.join(result['examples'])
+            report = ('PSRFITS · CRAFTS high-cadence timing assumed\n'
+                      f"{result['files']} input files; {result['ignored']} other FITS ignored.\n"
+                      + '\n'.join(result['examples']))
             if 'completed' in result:
                 report += f"\n{result['completed']} extracted; {result['reused']} reused."
             self.log.setPlainText(report)

@@ -6,28 +6,11 @@ import json
 from pathlib import Path
 import shlex
 
-from fastfish.commands.shell import owned_process, stage_complete, validate_params
+from fastfish.processing.jobs import STAGE_COMMANDS, active_job, job_output, job_snapshot, stage_complete
+from fastfish.processing.settings import STAGE_PARAMS, validate_params
 from fastfish.processing.pipeline import read
 from fastfish.processing.session import is_teaching_example, read_session, write_session
 from fastfish.processing.stages import TEACHING_CUBE_NAME, stage_path
-
-
-STAGE_COMMANDS = {
-    'reference': 'tsyscal run',
-    'calibration': 'applycal run',
-    'baseline': 'baseline run',
-    'resample': 'table run',
-    'cube': 'xy_map run',
-}
-
-STAGE_PARAMS = {
-    'reference': ('n_t_cal', 'n_t_apply', 'gpu'),
-    'calibration': ('n_t_cal', 'n_t_apply', 'gpu'),
-    'baseline': ('baseline', 'baseline_components', 'protect_kms',
-                 'baseline_exclusions_kms', 'gpu'),
-    'resample': ('spectral_mode', 'n_b', 'n_g', 'native_fwhm_chan', 'velocity_range_kms', 'gpu'),
-    'cube': ('gpu',),
-}
 
 
 def setting_command(key, value):
@@ -51,38 +34,17 @@ def invoke(shell, command):
 
 
 def job_info(shell):
-    state = shell._state()
-    root = Path(state['root'])
-    active_path, status_path = root/'active_job.json', root/'status.json'
-    active = read(active_path) if active_path.is_file() else {}
-    if not active:
+    root = Path(shell._state()['root'])
+    active = active_job(root)
+    if active is None:
         return {}
-    running = owned_process(active['pid'], 'fastfish.native_stages', root/'jobs')
-    status = read(status_path) if status_path.is_file() else {}
-    if active.get('output'):
-        folder = Path(active['output'])
-    else:
-        recipe = read(active['recipe'])
-        folder = stage_path(root, active['stage'], shell._data(), recipe['params'])
-    result = {'stage': active['stage'], 'running': running, 'log': active['log'], 'path': str(folder)}
-    if status.get('output') == str(folder):
-        result.update({key: status[key] for key in ('phase', 'completed', 'total', 'error') if key in status})
-    if running and result.get('phase') == 'scan gridding':
-        progress = folder / 'grid_progress.json'
-        if progress.is_file():
-            values = read(progress)
-            result.update(completed=values['completed_blocks'], total=values['total_blocks'])
-    if not running:
-        result['complete'] = stage_complete(root, folder, require_current_status=True)
-        if result['complete'] and active['stage'] == 'cube':
-            validation = folder / 'validation.json'
-            if validation.is_file():
-                result['validation'] = read(validation)
-        if result['complete'] and active['stage'] == 'resample':
-            manifest = root/'table_manifest.json'
-            if not manifest.is_file() or read(manifest).get('stage') != str(folder):
-                shell._finish_table()
-    return result
+    folder = job_output(root, active, None if active.get('output') else shell._data())
+    job = job_snapshot(root, active, folder, shell.stage_process)
+    if job.get('complete') and job['stage'] == 'resample':
+        manifest = root / 'table_manifest.json'
+        if not manifest.is_file() or read(manifest).get('stage') != job['path']:
+            shell._finish_table()
+    return job
 
 
 def cube_image(shell, channel):
@@ -126,6 +88,7 @@ def extract_cal(request):
         raise ValueError('Beam must be M01 through M19')
     planned = plan(request['inputs'], request['project'], request.get('scan') or None, beams)
     result = {'files': len(planned['files']), 'ignored': planned['ignored_non_PSR_FITS'],
+              'cal_backend': planned['cal_backend'], 'cal_timing': planned['cal_timing'],
               'examples': [f"{row['source']} → {row['output']}" for row in planned['files'][:12]]}
     if not request.get('dry_run', True):
         result.update(extract_batch(planned))
@@ -200,6 +163,7 @@ def workflow_request(path, request, shell):
     data = {'path': str(shell.path), 'root': state['root'], 'settings_token': settings_token(state, cfg),
             'pointing_pending': state.get('pointing_pending', False),
             'project_settings': options, 'params': validate_params(cfg, state['params']),
+            'calibration': shell._calibration_info(state, cfg),
             'omit_gridding': cfg.get('omit_gridding', False) and not is_teaching_example(state),
             'teaching_example': is_teaching_example(state),
             'preview_only': cfg.get('preview_only', False),

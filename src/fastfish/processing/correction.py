@@ -9,8 +9,11 @@ from pathlib import Path
 import argparse,fcntl,hashlib,json,time
 import numpy as np
 from fastfish.processing.pipeline import read,dump,source_hash,grid,combine,validate
-from fastfish.processing.preview import (PreviewDataset,reconstruct_calibrated,fit_polarization_baselines,
-    reconstruct_polarization_baselines,local_linear_correction,resample,output_grid)
+from fastfish.processing.preview import PreviewDataset
+from fastfish.calibration.gain import reconstruct_calibrated
+from fastfish.baseline.broad import (fit_polarization_baselines,
+    reconstruct_polarization_baselines,local_linear_correction)
+from fastfish.processing.spectral import output_grid, resample
 from fastfish.baseline.standing_wave import fit_residual_wave,evaluate_wave
 from fastfish.io.fits_stream import fixed_table,contiguous_rows
 from fastfish.rfi.detection import track_intervals,fit_linear_anchors,C
@@ -57,7 +60,11 @@ def process_group(key):
     outputs=[];products=[];rows=0;excluded=0;detected=0
     for fi in groups[tuple(key)]:
         ctx=ds.files[fi];c=ctx['coords'];f=ds.frequency(fi);n=len(c['ids']);stem=Path(ctx['entry']['path']).stem
-        with np.load(calroot/scan/beam/(stem+'_calibration.npz')) as z:coeff=z['coefficients'];edges=z['reference_edges_ghz'];factors=z['frequency_scale']
+        with np.load(calroot/scan/beam/(stem+'_calibration.npz')) as z:
+            coeff=z['coefficients'];edges=z['reference_edges_ghz'];factors=z['frequency_scale']
+            mean_cal=z['mean_cal_K'] if 'mean_cal_K' in z else None
+        if (mean_cal is not None) != cfg.get('remove_crafts_cal',False):
+            raise ValueError('Frozen gains have a different CAL subtraction setting')
         if len(coeff)!=n:raise ValueError('Frozen calibration/SCI row mismatch')
         basepath=root/'baseline'/scan/beam/(stem+'_baseline.npz');maskpath=basepath.with_name(stem+'_intervals.json')
         if stage=='baseline':
@@ -83,7 +90,8 @@ def process_group(key):
                 if not len(ids):
                     if stage=='baseline':periods.append([1.,1.]);waveperiods.append([1.09,1.09]);reports.append(dict(excluded_all_rows=True));masks.append(dict(intervals=[],tracks=[]))
                     continue
-                raw=tab['DATA'][c['ids'][ids],:,:2].astype(float);fac=factors[ids];pol=reconstruct_calibrated(raw,f,coeff[ids],edges)
+                raw=tab['DATA'][c['ids'][ids],:,:2].astype(float);fac=factors[ids]
+                pol=reconstruct_calibrated(raw,f,coeff[ids],edges,mean_cal_K=mean_cal)
                 if stage=='baseline':
                     intervals,tracks=_intervals(raw,f,fac,ds.priors[scan],cfg)
                     fit=fit_polarization_baselines(pol,f,fac,intervals,cfg,sensitivity=False)
@@ -129,8 +137,14 @@ def main():
     with (root/'.correction.lock').open('a+') as lock:
         fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         cfg=read(source/'config.json');cfg.update(name=cfg.get('name',source.name)+'_corrected',workers=4,max_workers=4,io_workers=4,standing_wave_correction=True,minimum_positive_reference_fraction=.9,sensitivity_missing_diagnostic=True)
+        calibration_dir = _stage(source,'calibration')
+        recipe_path = calibration_dir/'recipe.json'
+        if recipe_path.is_file():
+            params = read(recipe_path)['params']
+            if 'remove_crafts_cal' in params:
+                cfg['remove_crafts_cal'] = params['remove_crafts_cal']
         source_cube = _stage(source, 'cube', required=False)
-        provenance=dict(source_run=str(source),source_cube=str(source_cube) if source_cube else None,frozen_calibration=str(_stage(source,'calibration')),frozen_reference=str(_stage(source,'reference')),source_sha256=source_hash(),settings=cfg,policy='Conditional 1.04-1.14 MHz ripple; new observed-spectrum RFI detections; exclude rows with >10 percent nonpositive/nonfinite reference anchors from comparison gridding only. Original SCI/CAL/products preserved.')
+        provenance=dict(source_run=str(source),source_cube=str(source_cube) if source_cube else None,frozen_calibration=str(calibration_dir),frozen_reference=str(_stage(source,'reference')),source_sha256=source_hash(),settings=cfg,policy='Conditional 1.04-1.14 MHz ripple; new observed-spectrum RFI detections; exclude rows with >10 percent nonpositive/nonfinite reference anchors from comparison gridding only. Original SCI/CAL/products preserved.')
         fingerprint=hashlib.sha256(json.dumps(provenance,sort_keys=True).encode()).hexdigest();cfg['config_sha256']=fingerprint
         if (root/'correction.json').exists() and read(root/'correction.json')!=provenance:raise ValueError('Correction settings/source changed; do not mix partial results')
         dump(root/'correction.json',provenance);dump(root/'config.json',cfg);stage=args.stage;folder=root/stage;folder.mkdir(exist_ok=True);started=time.time();dump(root/'status.json',dict(stage=stage,state='running'))

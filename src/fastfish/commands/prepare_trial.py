@@ -7,7 +7,7 @@ import numpy as np
 from astropy.wcs import WCS
 from fastfish.io.fits_stream import spectral_metadata
 from fastfish.processing.pipeline import dump,run_stage
-from fastfish.processing.preview import output_grid
+from fastfish.processing.spectral import output_grid
 
 
 def prepare(config_path,root,seed=None):

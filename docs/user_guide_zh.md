@@ -34,13 +34,25 @@ fish --help
   fish_runs/                      会话、缓存和处理结果
 ```
 
-每个扫描需要时间覆盖匹配的 SCI、CAL 和遥测，以及适用于观测的 Tcal 温标。
-已有匹配 CAL 时可直接打开 SCI。需要提取时，按下一节从 PSRFITS 生成 `org_cal`。
+准备 SCI、时间覆盖匹配的遥测和温度参考。扫描方式（如漂移或 OTF）决定指向和覆盖。
+定标入口由 CAL 的记录后端、开关时序和可用参考决定。打开 SCI 后，可用 `settings`
+查看 `calibration.reference_sources` 和 `calibration.gain_method`。
+
+如果脉冲星终端使用与 CRAFTS 相同的高频开关时序和采样相位，可从 PSRFITS 提取
+CAL，再配合 Tcal 生成温度参考。已有匹配的 `org_cal` 可以直接使用。
+也可导入为 SCI 增益转移准备好的 `Tsys.fits`。
+
+噪声二极管温标 `Tcal` 可按观测日期选取。先查观测日志里的接收机和噪声强度（low 或 high），
+再选测量日期接近、覆盖所需频带、波束和偏振的温标。[FAST 官网噪声标定报告](https://fast.bao.ac.cn/cms/category/telescope_performance/noise_diode_calibration_report/)
+
+官网压缩包内是原始文本表，FISH 读取 FITS。也可从已转换的版本下载匹配的 FITS。
+在 `file in` 之后、`go where` 之前用 `set tcal_path` 指定文件，也可在图形界面的
+**Footprint → Tcal FITS file** 选择。内置 Sun17 示例附有对应温标。[Tcal FITS 下载](https://github.com/jyingjie/hifast-tcal-data/releases)
 
 当前流程读取 FITS 格式 Tcal 温标，结合提取的 CAL 建立温度参考，
 再对 SCI 进行温度标定。重采样阶段根据输出设置和 Doppler 修正生成公共 LSRK 速度轴。
 
-### 从原始 PSRFITS 提取 CAL
+### 从高频注入的 PSRFITS 提取 CAL
 
 在系统终端先查看匹配计划，再执行提取。
 
@@ -54,8 +66,31 @@ fish-extract-cal /data/PROJECT/raw_psr --project /data/PROJECT
 日志和完成记录在 `fish_runs/cal_extract/`，再次执行会复用输入校验一致的已完成文件。
 用 `fish-extract-cal --help` 查看全部选项。
 
-提取器使用 CRAFTS 的 ON/OFF 分组约定。观测的二极管开关时序和采样方式应与之匹配。
+提取器使用 CRAFTS 的高频 ON/OFF 分组约定。请从实际观测记录确认二极管开关时序
+和采样相位。采用同一约定的 OTF 观测也走这个入口。
 [技术参考](technical_notes.md)说明时间约定和温标计算。
+
+使用这套 CRAFTS CAL 和匹配的 `Tcal` 时，可用 `set remove_crafts_cal true`
+比较显式扣除平均 CAL 的结果。图形界面选项位于 **Tsys calibration → Subtract mean CAL (CRAFTS timing)**。
+开关默认关闭。切换后从 `tsyscal run` 重新运行后续阶段，两套结果保存在不同的阶段目录。
+
+### 使用已有的 Tsys
+
+如果采用其他注入时序，可以先按本次观测的后端和采样方式提取 CAL ON/OFF，再用匹配的
+噪声二极管温标 `Tcal` 生成温度参考。按巡扫和馈源保存为
+`/data/PROJECT/tsys/SCAN/M01/Tsys.fits`。格式见 [Tsys 接口](technical_notes.md#external-temperature-references)。
+
+在 `file in` 之后、`go where` 之前执行：
+
+```text
+set tsys_root /data/PROJECT/tsys
+go where
+```
+
+在图形界面的 **Footprint** 页可用 **Existing Tsys folder** 指定同一目录。
+之后继续用本指南的 `tsyscal run`、`applycal run`、`baseline run`、
+`table run` 和 `xy_map run --validate`。每条已选巡扫和馈源需要一份覆盖
+所选 SCI 时刻的温度参考。`n_t_apply` 仍负责温度参考的时间平滑。
 
 ### 打开 SCI 并计算指向
 
@@ -91,8 +126,10 @@ go where
 
 旧遥测缺少全部三列时，FISH 自动使用球面近似（`spherical_legacy`），用原有波束偏移表和机械转角
 计算各波束的位置。只有部分姿态列时，请使用完整的遥测表。
-若要用完整遥测比较固定波束间距的球面近似，可在 Python 中调用
-`reconstruct_pointing(..., full_cabin=False)`。
+若要用完整遥测比较固定波束间距的球面近似，在 `go where` 前输入
+`set full_cabin false`，或在 **Footprint** 页选择 **Spherical offsets**。
+FISH 将机械角和平台姿态投影成天空上的方向角，再沿球面放置原有波束偏移。
+`set full_cabin true` 要求遥测提供完整舱姿态，`set full_cabin null` 恢复自动选择。
 各扫描采用的模型记录在 `selection.json` 的 `pointing_models` 中。重算已有观测时，新建会话并运行 `go where`。
 这次指向修正的来由见[意外发现](#意外发现)。
 
@@ -161,7 +198,7 @@ example ~/fish-suna01-session
 | 阶段 | 在处理窗口操作 | 在光谱窗口或结果页查看 |
 | --- | --- | --- |
 | Footprint | 选择 Tcal、坐标系和并发数，计算指向 | 检查扫描覆盖，点击位置选择光谱 |
-| Tsys calibration | 设置 ON−OFF 和 Tpsr 平滑窗口，运行温度参考 | 橙色竖线标记选中 SCI 积分的中点 MJD |
+| Tsys calibration | 查看温度参考来源，设置适用的平滑窗口，运行温度参考 | 橙色竖线标记选中 SCI 积分的中点 MJD |
 | Apply calibration | 按需加载 RFI 目录，运行标定 | 上图是原始 SCI 计数，下图是标定温度。分别查看 AA 和 BB |
 | Baseline | 添加和排序拟合分量，设置范围、阶数或周期，以及保护区和排除区 | 对照拟合模型和残差。红色为检出的 RFI，灰色为 H I 保护区，紫色为额外排除区 |
 | Table | 设置重采样方式和速度范围，点击 **Save spectral table** | 单图逐通道显示重采样后的 `(AA + BB) / 2`。标题标出方法、通道数和速度间距 |
@@ -236,7 +273,7 @@ settings
 | 参数 | 含义 |
 | --- | --- |
 | n_t_cal = 10 | ON−OFF 参考的时间平滑窗口 |
-| n_t_apply = 10 | 应用标定前的 Tpsr 时间平滑窗口 |
+| n_t_apply = 10 | 应用定标前的 Tsys 时间平滑窗口 |
 | protect_kms = 250 | 基线锚点排除 H I 的 ±250 km/s 范围 |
 | baseline_components | 按列表顺序拟合，各分量应用于自己的速度范围 |
 | sin/cos period | 原始频率轴周期，单位 MHz。auto、固定值或 min:max |

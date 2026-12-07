@@ -53,6 +53,8 @@ class BatchExtraction(unittest.TestCase):
         self.assertEqual(p['ignored_non_PSR_FITS'], 1)
         self.assertEqual(p['files'][0]['scan'], 'Scan_A_01')
         self.assertEqual(p['files'][0]['beam'], 'M01')
+        self.assertEqual(p['cal_backend'], 'psrfits')
+        self.assertEqual(p['cal_timing'], 'crafts_high_cadence')
 
     def test_extract_two_scans_feeds_legacy_equivalence_and_verified_resume(self):
         a = self.raw / 'Scan_A_01-M01_0001.fits'

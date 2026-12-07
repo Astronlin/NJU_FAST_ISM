@@ -51,6 +51,6 @@ target field for scientific mapping.
 | README.md | Commands for the complete example. |
 | data/science.fits | 32 real SCI integrations from Sun17_A_01 / M01. |
 | data/on_off.fits | Extracted noise-diode ON/OFF CAL. |
-| data/tcal_reference.fits | FITS noise-diode temperature reference. |
+| data/tcal_reference.fits | Noise-diode temperature reference for the example. [Choose a reference for your own data](../../Tcal/README.md). |
 | data/pointings.npz | Saved pointings, timestamps and LSRK correction factors. |
 | data/provenance.json | Input sources, checksums and original CAL filename. |

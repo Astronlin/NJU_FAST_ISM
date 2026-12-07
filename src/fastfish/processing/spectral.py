@@ -10,6 +10,8 @@ import numpy as np
 from scipy.sparse import csr_matrix
 from scipy.ndimage import gaussian_filter1d
 
+from fastfish.rfi.detection import C, frequency_mask
+
 
 def channel_edges(centres):
     x = np.asarray(centres, dtype=float)
@@ -59,22 +61,23 @@ def overlap_rebin(data, input_freq, output_freq, axis=1, min_coverage=1.0):
     return np.moveaxis(result.reshape(shape), -1, axis), np.moveaxis(support.reshape(shape), -1, axis)
 
 
-def bounded_linear(data, input_freq, output_freq, axis=1):
-    """Linear grid matching; NaN outside support or across an invalid pair."""
-    x, q = np.asarray(input_freq), np.asarray(output_freq)
-    if np.any(np.diff(x) <= 0):
-        raise ValueError('Interpolation input must be increasing')
-    a = np.moveaxis(np.asarray(data), axis, -1)
-    i = np.clip(np.searchsorted(x, q, side='right')-1, 0, len(x)-2)
-    w = (q-x[i])/(x[i+1]-x[i])
-    lo, hi = a[..., i], a[..., i+1]
-    valid = np.isfinite(lo) & np.isfinite(hi)
-    out = np.where(valid, (1-w)*lo+w*hi, np.nan)
-    # An exact match needs only its own channel, not a finite neighbour.
-    out = np.where(w == 0, lo, out)
-    out = np.where(w == 1, hi, out)
-    out[..., (q < x[0]) | (q > x[-1])] = np.nan
-    return np.moveaxis(out, -1, axis)
+# Kept for reference. The current pipeline has no callers.
+# def bounded_linear(data, input_freq, output_freq, axis=1):
+#     """Linear grid matching; NaN outside support or across an invalid pair."""
+#     x, q = np.asarray(input_freq), np.asarray(output_freq)
+#     if np.any(np.diff(x) <= 0):
+#         raise ValueError('Interpolation input must be increasing')
+#     a = np.moveaxis(np.asarray(data), axis, -1)
+#     i = np.clip(np.searchsorted(x, q, side='right')-1, 0, len(x)-2)
+#     w = (q-x[i])/(x[i+1]-x[i])
+#     lo, hi = a[..., i], a[..., i+1]
+#     valid = np.isfinite(lo) & np.isfinite(hi)
+#     out = np.where(valid, (1-w)*lo+w*hi, np.nan)
+#     # An exact match needs only its own channel, not a finite neighbour.
+#     out = np.where(w == 0, lo, out)
+#     out = np.where(w == 1, hi, out)
+#     out[..., (q < x[0]) | (q > x[-1])] = np.nan
+#     return np.moveaxis(out, -1, axis)
 
 
 def gaussian_to_fwhm(data, n_g, native_fwhm_chan=1., axis=1, min_coverage=1.):
@@ -228,3 +231,35 @@ def affine_linear(data,input_freq,output_freq,frequency_scale,axis=1):
     out=np.where(fraction==0,lo,out);out=np.where(fraction==1,hi,out)
     out[(q<input_freq[0])|(q>input_freq[-1])]=np.nan
     return np.moveaxis(out.reshape(shape[:-1]+(len(output_freq),)),-1,axis)
+
+
+def output_grid(cfg):
+    lo,hi=map(float,cfg['velocity_range_kms'])
+    if not np.isfinite([lo,hi]).all() or lo>=hi:
+        raise ValueError('Product velocity minimum must be below maximum')
+    width=float(cfg['n_b'] if cfg['spectral_mode']=='rebin' else cfg['n_g'])
+    if width<1 or cfg['n_g']<cfg['native_fwhm_chan']:
+        raise ValueError('Invalid rebin/Gaussian width')
+    step=cfg['native_df_hz']*width/1e9;rest=cfg['rest_freq_ghz']
+    lower=(1-hi/C)*rest;upper=(1-lo/C)*rest
+    origin=cfg.get('output_frequency_origin_ghz',lower)
+    first=origin+np.ceil((lower-origin)/step-1e-9)*step
+    q=np.arange(first,upper,step)
+    if len(q)<2:
+        raise ValueError('Product range contains fewer than two output channels')
+    return q
+
+
+def resample(residual, f, scales, intervals, cfg, q=None):
+    q=output_grid(cfg) if q is None else q
+    mark=frequency_mask(f,intervals,half_channel=cfg['native_df_hz']/2e6).astype(float)
+    marks=np.broadcast_to(mark,residual.shape)
+    if cfg['spectral_mode']=='rebin':
+        values,support=affine_overlap_rebin(residual,f,q,scales,axis=1,min_coverage=1.)
+        fraction=affine_overlap_rebin(marks,f,q,scales,axis=1,min_coverage=1.)[0]
+    else:
+        values=affine_linear(gaussian_to_fwhm(residual,cfg['n_g'],cfg['native_fwhm_chan']),f,q,scales,axis=1)
+        fraction=affine_linear(gaussian_to_fwhm(marks,cfg['n_g'],cfg['native_fwhm_chan']),f,q,scales,axis=1)
+    if not np.isfinite(values).all() or not np.isfinite(fraction).all():
+        raise ValueError('Output range or inputs lack complete finite spectral support')
+    return values,np.clip(fraction,0,1)

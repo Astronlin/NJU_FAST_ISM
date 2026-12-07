@@ -1,32 +1,28 @@
-# Tcal: noise-diode temperature reference
+# Tcal noise-diode temperature reference
 
-Tcal gives the injected noise-diode temperature as a function of frequency,
-feed and polarization. FISH combines it with extracted ON/OFF CAL data to build
-the temperature reference used to calibrate SCI.
+FISH combines `Tcal`, the injected noise-diode temperature in kelvin, with
+CAL ON/OFF data to build the temperature reference used to calibrate the science spectra.
 
-## Choose a file
+## Choose a reference for your observation
 
-After importing SCI, set the observation's Tcal FITS path in the FISH prompt before
-running `go where`:
+1. Use the observation log to identify the receiver and the noise level (low or high).
+   Choose a calibration measured close to your observation and check that it covers
+   the recorded frequency band, feeds and polarizations. [FAST noise-diode calibration reports](https://fast.bao.ac.cn/cms/category/telescope_performance/noise_diode_calibration_report/)
+2. FISH reads a FITS table with `FREQ` in MHz and `TCAL` in K. The official
+   high/low archives contain text tables. Ready-to-use FITS conversions are
+   available for several dates. [Tcal FITS archives](https://github.com/jyingjie/hifast-tcal-data/releases)
+3. After `file in` and before `go where`, point FISH to the extracted FITS file.
+   In the graphical interface, use **Processing workflow → Footprint → Tcal FITS file**.
 
-```text
-set tcal_path "/opt/FISH/Tcal/observation.fits"
-```
+   ```text
+   set tcal_path "/data/PROJECT/tcal/observation.fits"
+   ```
 
-Choose the reference by observation date, receiver, feed, polarization and frequency
-coverage. A file being present in this folder does not establish that it suits a
-new observation. Project discovery selects a packaged FITS automatically only
-when this folder contains exactly one candidate; inspect that choice before use.
+## Bundled Sun17 example
 
-## File included here
+The example includes a compact extract of the October 14, 2020 low-noise W-band
+reference for the bundled Sun17 spectra. [Sun17 example](../examples/minimal_calibration/README.md)
 
-`CAL.20201014.low.W.fits` is retained from the original example. Its internal
-`FROM` field names `lowcal_20201014_W_tny.npz`. The original provider and applicability
-to other observations have not been independently established. The bundled
-Sun17 example uses its own compact Tcal extract, with provenance under
-`examples/minimal_calibration/data/`.
+An existing Tsys temperature reference already incorporates its selected Tcal.
 
-Already-built temperature references incorporate their chosen diode calibration.
-Tcal is needed when building temperature references from extracted CAL.
-See the [data preparation guide](../docs/user_guide_zh.md#3-准备自己的观测)
-for the current input layout and processing steps.
+[Data preparation guide](../docs/user_guide_zh.md#处理自己的观测)

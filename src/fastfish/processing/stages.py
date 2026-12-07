@@ -9,11 +9,14 @@ import time
 import traceback
 from fastfish.processing.scheduler import memory_map,worker_estimate
 import numpy as np
-from scipy.interpolate import interp1d
-from fastfish.processing.preview import (PreviewDataset,calibrate,reconstruct_calibrated,
-    fit_polarization_baselines,reconstruct_polarization_baselines,resample,output_grid)
-from fastfish.calibration.reference import reference_data
-from fastfish.calibration.extracted import read_reference
+from fastfish.baseline.broad import fit_polarization_baselines, reconstruct_polarization_baselines
+from fastfish.calibration.gain import calibrate, reconstruct_calibrated
+from fastfish.processing.preview import PreviewDataset
+from fastfish.processing.settings import (
+    BASELINE_DEFAULTS, REFERENCE_DEFAULTS, SPECTRAL_DEFAULTS, STAGE_DEPENDENCIES,
+)
+from fastfish.processing.spectral import output_grid, resample
+from fastfish.calibration.extracted import cal_subtraction_enabled, mean_cal_spectrum, read_reference, temperature_interpolator
 from fastfish.io.fits_stream import fixed_table,contiguous_rows
 from fastfish.processing.pipeline import _auto_header,dump,read,source_hash,grid,combine,validate
 from fastfish.rfi.detection import C
@@ -26,20 +29,30 @@ TEACHING_CUBE_NAME = "Sun17_A_01_M01_teaching"
 
 
 def fingerprint(stage,ds,params,*,source_sha256=None):
-    record=dict(input=ds.input_signature,source=source_sha256 or source_hash(),catalog=ds.catalog_sha256,stage=stage,gpu=bool(params.get('gpu',ds.cfg.get('gpu',False))),n_t_apply=params.get('n_t_apply',10),n_t_cal=params.get('n_t_cal',10))
-    if stage in ('baseline','resample','cube'):
-        record['baseline']={k:params[k] for k in ('baseline','protect_kms','local_fit_kms')}
-        record['baseline']['baseline_exclusions_kms']=params.get('baseline_exclusions_kms',[])
-        record['baseline']['baseline_components']=params.get('baseline_components')
-    if stage in ('resample','cube'):
-        record['spectral']={k:params[k] for k in ('spectral_mode','n_b','n_g','native_fwhm_chan','velocity_range_kms')}
+    record = dict(
+        input=ds.input_signature,
+        source=source_sha256 or source_hash(),
+        catalog=ds.catalog_sha256,
+        stage=stage,
+        gpu=bool(params.get('gpu', ds.cfg.get('gpu', False))),
+    )
+    record.update({key: params.get(key, default) for key, default in REFERENCE_DEFAULTS.items()})
+    if cal_subtraction_enabled(dict(ds.cfg, **params)):
+        record['remove_crafts_cal'] = True
+    if stage in ('baseline', 'resample', 'cube'):
+        record['baseline'] = {key: params[key] for key in BASELINE_DEFAULTS if key != 'baseline_exclusions_kms'}
+        record['baseline']['baseline_exclusions_kms'] = params.get('baseline_exclusions_kms', [])
+        record['baseline']['baseline_components'] = params.get('baseline_components')
+    if stage in ('resample', 'cube'):
+        record['spectral'] = {key: params[key] for key in SPECTRAL_DEFAULTS}
     if stage == 'cube' and params.get('cube_cell_arcmin') is not None:
         record['cube_cell_arcmin'] = params['cube_cell_arcmin']
     return hashlib.sha256(json.dumps(record,sort_keys=True).encode()).hexdigest()
 
 
-def stage_path(root,stage,ds,params):
-    return Path(root)/'stages'/stage/fingerprint(stage,ds,params)[:16]
+def stage_path(root, stage, ds, params, *, source_sha256=None):
+    identifier = fingerprint(stage, ds, params, source_sha256=source_sha256)
+    return Path(root) / 'stages' / stage / identifier[:16]
 
 
 def cube_table_path(root, ds, params):
@@ -73,84 +86,202 @@ def _groups(ds):
     return groups
 
 
-def run_group(key):
-    ds,params,root,stage=_WORKER;cfg=dict(ds.cfg,**params);group=_groups(ds)[tuple(key)]
-    out=stage_path(root,stage,ds,params)/key[0]/key[1];out.mkdir(parents=True,exist_ok=True)
-    done=out/'done.json'
-    if done.exists():
-        record=read(done)
-        if all(Path(p).is_file() for p in record['outputs']) and all(
-                Path(p).is_file() for product in record.get('products', []) for p in product.values()):
-            return record
-    calfolder=stage_path(root,'calibration',ds,params)/key[0]/key[1]
-    basefolder=stage_path(root,'baseline',ds,params)/key[0]/key[1]
-    reffolder=stage_path(root,'reference',ds,params)/key[0]/key[1]
-    products=[];outputs=[];rows=0
-    if stage=='reference':
-        ctx=ds.files[group[0]];f=ds.frequency(group[0]);times=[t for fi in group for t in (ds.files[fi]['coords']['mjd'][0],ds.files[fi]['coords']['mjd'][-1])]
-        pack=read_reference(ctx,min(times),max(times),f,cfg)
-        p=out/'temperature_reference.npz';np.savez_compressed(p,mjd=pack['mjd'],frequency_ghz=pack['frequency_ghz'],smoothed=pack['smoothed'])
-        dump(out/'reference_provenance.json',pack['info'])
-        outputs=[str(p),str(out/'reference_provenance.json')];rows=sum(len(ds.files[fi]['coords']['ids']) for fi in group)
+def _reference_files(dataset, group, cfg, output):
+    first = group[0]
+    times = [dataset.files[index]['coords']['mjd'][[0, -1]] for index in group]
+    bounds = np.concatenate(times)
+    reference = read_reference(dataset.files[first], bounds.min(), bounds.max(), dataset.frequency(first), cfg)
+    fields = ('mjd', 'frequency_ghz', 'smoothed', 'cal_frequency_ghz', 'mean_cal_K')
+    reference_path = output / 'temperature_reference.npz'
+    provenance_path = output / 'reference_provenance.json'
+    np.savez_compressed(reference_path, **{key: reference[key] for key in fields if key in reference})
+    dump(provenance_path, reference['info'])
+    return [str(reference_path), str(provenance_path)]
+
+
+def _native_chunks(context, chunk_rows):
+    """Yield selected row slices and native counts with shape (row, channel, AA/BB)."""
+    rows = context['coords']['ids']
+    sequential = contiguous_rows(rows)
+    with fixed_table(context['entry']['path'], random_access=not sequential, sequential_access=sequential) as (table, _):
+        for start in range(0, len(rows), chunk_rows):
+            selected = slice(start, min(start + chunk_rows, len(rows)))
+            yield selected, table['DATA'][rows[selected], :, :2].astype(float)
+
+
+def _load_reference(folder, cfg):
+    with np.load(folder / 'temperature_reference.npz') as record:
+        reference = {key: record[key] for key in record.files}
+    if ('mean_cal_K' in reference) != cal_subtraction_enabled(cfg):
+        raise ValueError('Saved temperature reference has a different CAL subtraction setting')
+    return reference
+
+
+def _calibrate_file(dataset, index, cfg, reference, interpolate, output):
+    context = dataset.files[index]
+    times = context['coords']['mjd']
+    frequency = dataset.frequency(index)
+    scales = dataset.scales(index)
+    priors = dataset.priors[context['scan']]
+    coefficients, masks = [], []
+    for selected, counts in _native_chunks(context, cfg['chunk_rows']):
+        fit = calibrate(
+            counts, frequency, interpolate(times[selected]), reference['frequency_ghz'],
+            scales[selected], priors, cfg, compact=True,
+        )
+        coefficients.append(fit['coefficients'])
+        edges = fit['reference_edges_ghz']
+        masks.append(dict(start=selected.start, stop=selected.stop,
+                          intervals=fit['intervals'], tracks=fit['tracks']))
+
+    arrays = dict(coefficients=np.concatenate(coefficients), reference_edges_ghz=edges, frequency_scale=scales)
+    mean_cal_K = mean_cal_spectrum(reference, frequency)
+    if mean_cal_K is not None:
+        arrays['mean_cal_K'] = mean_cal_K
+    stem = Path(context['entry']['path']).stem
+    gain_path = output / (stem + '_calibration.npz')
+    mask_path = output / (stem + '_intervals.json')
+    np.savez_compressed(gain_path, **arrays)
+    dump(mask_path, masks)
+    return [str(gain_path), str(mask_path)]
+
+
+def _calibrated_chunks(dataset, index, context, frequency, cfg, calibration):
+    stem = Path(context['entry']['path']).stem
+    with np.load(calibration / (stem + '_calibration.npz')) as record:
+        coefficients = record['coefficients']
+        edges = record['reference_edges_ghz']
+        scales = record['frequency_scale'].copy() if 'frequency_scale' in record.files else dataset.scales(index)
+        if ('mean_cal_K' in record) != cal_subtraction_enabled(cfg):
+            raise ValueError('Saved gains have a different CAL subtraction setting')
+        mean_cal_K = record['mean_cal_K'] if 'mean_cal_K' in record else None
+    masks = read(calibration / (stem + '_intervals.json'))
+    for chunk, (selected, counts) in enumerate(_native_chunks(context, cfg['chunk_rows'])):
+        temperature = reconstruct_calibrated(
+            counts, frequency, coefficients[selected], edges, cfg, mean_cal_K=mean_cal_K,
+        )
+        yield chunk, selected, temperature, scales[selected], masks[chunk]['intervals']
+
+
+def _fit_file_baseline(dataset, index, cfg, calibration, output):
+    context = dataset.files[index]
+    frequency = dataset.frequency(index)
+    stem = Path(context['entry']['path']).stem
+    ordered = cfg.get('baseline_components') is not None
+    reports, component_records, periods = [], [], []
+    coefficient_names = ('global_coeff', 'local_coeff', 'alternative_coeff')
+    coefficients = {key: [] for key in coefficient_names}
+    for _, _, temperature, scales, intervals in _calibrated_chunks(dataset, index, context, frequency, cfg, calibration):
+        if ordered:
+            components, report = fit_components(temperature, frequency, scales, intervals, cfg)
+            component_records.append(json.dumps(components))
+        else:
+            fit = fit_polarization_baselines(
+                temperature, frequency, scales, intervals, cfg, sensitivity=True, compact=True,
+            )
+            report = fit['report']
+            for key in coefficient_names:
+                coefficients[key].append(fit[key])
+            periods.append([report['polarizations'][polarization]['period_MHz'] for polarization in ('AA', 'BB')])
+        reports.append(report)
+
+    if ordered:
+        arrays = dict(component_records_json=np.asarray(component_records), baseline_mode='ordered_components')
     else:
-        if stage=='calibration':
-            with np.load(reffolder/'temperature_reference.npz') as p:reference={k:p[k] for k in p.files}
-            ti=interp1d(reference['mjd'],reference['smoothed'],axis=0,bounds_error=True)
-        for fi in group:
-            ctx=ds.files[fi];c=ctx['coords'];f=ds.frequency(fi);n=len(c['ids']);stem=Path(ctx['entry']['path']).stem
-            nchunks=int(np.ceil(n/cfg['chunk_rows']));chunk_records=[]
-            if stage in ('baseline','resample'):
-                with np.load(calfolder/(stem+'_calibration.npz')) as p:
-                    coefficient=p['coefficients'];edges=p['reference_edges_ghz'];factors=p['frequency_scale'].copy() if 'frequency_scale' in p.files else ds.scales(fi)
-                masks=read(calfolder/(stem+'_intervals.json'))
-            if stage=='resample':
-                with np.load(basefolder/(stem+'_baseline.npz')) as p:base={k:p[k] for k in p.files}
-                q=output_grid(cfg)
-                fields=('data','delta','rfi','sensitivity_missing') if cfg.get('baseline_components') is not None else ('data','delta','rfi')
-                product={k:str(out/(stem+'_'+k+'.npy')) for k in fields};product['coordinates']=ctx['coordinates']
-                buffers={k:np.lib.format.open_memmap(product[k],mode='w+',dtype='float32',shape=(n,len(q))) for k in fields}
-            if stage=='calibration':factors=ds.scales(fi)
-            coefficients=[];global_co=[];local_co=[];alt_co=[];periods=[];reports=[];component_chunks=[]
-            streaming=contiguous_rows(c['ids'])
-            with fixed_table(ctx['entry']['path'],random_access=not streaming,sequential_access=streaming) as (tab,_):
-                for chunk in range(nchunks):
-                    a=chunk*cfg['chunk_rows'];b=min(n,a+cfg['chunk_rows']);sl=slice(a,b);fac=factors[sl]
-                    raw=tab['DATA'][c['ids'][sl],:,:2].astype(float)
-                    if stage=='calibration':
-                        result=calibrate(raw,f,ti(c['mjd'][sl]),reference['frequency_ghz'],fac,ds.priors[ctx['scan']],cfg,compact=True)
-                        coefficients.append(result['coefficients']);edges=result['reference_edges_ghz']
-                        chunk_records.append(dict(start=a,stop=b,intervals=result['intervals'],tracks=result['tracks']))
-                    elif stage=='baseline':
-                        pol=reconstruct_calibrated(raw,f,coefficient[sl],edges,cfg)
-                        if cfg.get('baseline_components') is not None:
-                            components,report=fit_components(pol,f,fac,masks[chunk]['intervals'],cfg);component_chunks.append(json.dumps(components));reports.append(report);continue
-                        fit=fit_polarization_baselines(pol,f,fac,masks[chunk]['intervals'],cfg,sensitivity=True,compact=True)
-                        global_co.append(fit['global_coeff']);local_co.append(fit['local_coeff']);alt_co.append(fit['alternative_coeff'])
-                        periods.append([fit['report']['polarizations'][p]['period_MHz'] for p in ('AA','BB')]);reports.append(fit['report'])
-                    else:
-                        pol=reconstruct_calibrated(raw,f,coefficient[sl],edges,cfg)
-                        if 'component_records_json' in base:
-                            components=json.loads(str(base['component_records_json'][chunk]));residual_pol,_=reconstruct_components(pol,f,fac,cfg,components);residual=residual_pol.mean(axis=2);delta_native=np.zeros_like(residual)
-                            buffers['sensitivity_missing'][sl]=1.
-                        else:
-                            residual,delta_native=reconstruct_polarization_baselines(pol,f,fac,base['global_coeff'][sl],base['local_coeff'][sl],base['period_MHz'][chunk],cfg,base['alternative_coeff'][sl])
-                        values,fraction=resample(residual,f,fac,masks[chunk]['intervals'],cfg,q)
-                        buffers['data'][sl]=values;buffers['rfi'][sl]=fraction
-                        buffers['delta'][sl]=resample(delta_native,f,fac,masks[chunk]['intervals'],cfg,q)[0]
-            if stage=='calibration':
-                p=out/(stem+'_calibration.npz');np.savez_compressed(p,coefficients=np.concatenate(coefficients),reference_edges_ghz=edges,frequency_scale=factors)
-                masks_path=out/(stem+'_intervals.json');dump(masks_path,chunk_records);outputs.extend([str(p),str(masks_path)])
-            elif stage=='baseline':
-                p=out/(stem+'_baseline.npz')
-                if cfg.get('baseline_components') is not None:np.savez_compressed(p,component_records_json=np.asarray(component_chunks),baseline_mode='ordered_components')
-                else:np.savez_compressed(p,global_coeff=np.concatenate(global_co),local_coeff=np.concatenate(local_co),alternative_coeff=np.concatenate(alt_co),period_MHz=periods,baseline_mode='per_polarization')
-                report_path=out/(stem+'_fit_reports.json');dump(report_path,reports);outputs.extend([str(p),str(report_path)])
+        arrays = {key: np.concatenate(values) for key, values in coefficients.items()}
+        arrays.update(period_MHz=periods, baseline_mode='per_polarization')
+    baseline_path = output / (stem + '_baseline.npz')
+    report_path = output / (stem + '_fit_reports.json')
+    np.savez_compressed(baseline_path, **arrays)
+    dump(report_path, reports)
+    return [str(baseline_path), str(report_path)]
+
+
+def _resample_file(dataset, index, cfg, calibration, baseline, output):
+    context = dataset.files[index]
+    frequency = dataset.frequency(index)
+    output_frequency = output_grid(cfg)
+    stem = Path(context['entry']['path']).stem
+    baseline_path = baseline / (stem + '_baseline.npz')
+    with np.load(baseline_path) as record:
+        coefficients = {key: record[key] for key in record.files}
+    shape = (len(context['coords']['ids']), len(output_frequency))
+    fields = ('data', 'delta', 'rfi')
+    if cfg.get('baseline_components') is not None:
+        fields += ('sensitivity_missing',)
+    product = {key: str(output / (stem + '_' + key + '.npy')) for key in fields}
+    product['coordinates'] = context['coordinates']
+    buffers = {
+        key: np.lib.format.open_memmap(product[key], mode='w+', dtype='float32', shape=shape)
+        for key in fields
+    }
+    for chunk, selected, temperature, scales, intervals in _calibrated_chunks(dataset, index, context, frequency, cfg, calibration):
+        if 'component_records_json' in coefficients:
+            components = json.loads(str(coefficients['component_records_json'][chunk]))
+            corrected, _ = reconstruct_components(temperature, frequency, scales, cfg, components)
+            residual = corrected.mean(axis=2)
+            delta = np.zeros_like(residual)
+            buffers['sensitivity_missing'][selected] = 1.
+        else:
+            residual, delta = reconstruct_polarization_baselines(
+                temperature, frequency, scales,
+                coefficients['global_coeff'][selected], coefficients['local_coeff'][selected],
+                coefficients['period_MHz'][chunk], cfg, coefficients['alternative_coeff'][selected],
+            )
+        values, fraction = resample(residual, frequency, scales, intervals, cfg, output_frequency)
+        buffers['data'][selected] = values
+        buffers['rfi'][selected] = fraction
+        buffers['delta'][selected] = resample(delta, frequency, scales, intervals, cfg, output_frequency)[0]
+    for array in buffers.values():
+        array.flush()
+    return [product[key] for key in fields], product
+
+
+def run_group(key):
+    dataset, params, root, stage = _WORKER
+    cfg = dict(dataset.cfg, **params)
+    scan, beam = key
+    group = _groups(dataset)[(scan, beam)]
+    output = stage_path(root, stage, dataset, params) / scan / beam
+    output.mkdir(parents=True, exist_ok=True)
+    done = output / 'done.json'
+    if done.exists():
+        record = read(done)
+        if all(Path(path).is_file() for path in record['outputs']) and all(
+            Path(path).is_file() for product in record.get('products', []) for path in product.values()
+        ):
+            return record
+
+    outputs, products = [], []
+    if stage == 'reference':
+        outputs = _reference_files(dataset, group, cfg, output)
+    else:
+        if stage == 'calibration':
+            folder = stage_path(root, 'reference', dataset, params) / scan / beam
+            reference = _load_reference(folder, cfg)
+            interpolate = temperature_interpolator(reference)
+        else:
+            calibration = stage_path(root, 'calibration', dataset, params) / scan / beam
+        if stage == 'resample':
+            baseline = stage_path(root, 'baseline', dataset, params) / scan / beam
+
+        for index in group:
+            if stage == 'calibration':
+                outputs.extend(_calibrate_file(dataset, index, cfg, reference, interpolate, output))
+            elif stage == 'baseline':
+                outputs.extend(_fit_file_baseline(dataset, index, cfg, calibration, output))
             else:
-                for arr in buffers.values():arr.flush()
-                del buffers;products.append(product);outputs.extend(product[k] for k in fields)
-            rows+=n;print(stage,key[0],key[1],stem,n,flush=True)
-    result=dict(scan=key[0],beam=key[1],rows=rows,outputs=outputs,products=products,stage=stage,fingerprint=fingerprint(stage,ds,params))
-    dump(done,result);return result
+                paths, product = _resample_file(dataset, index, cfg, calibration, baseline, output)
+                outputs.extend(paths)
+                products.append(product)
+            path = dataset.files[index]['entry']['path']
+            print(stage, scan, beam, Path(path).stem, len(dataset.files[index]['coords']['ids']), flush=True)
+    record = dict(
+        scan=scan, beam=beam, rows=sum(len(dataset.files[index]['coords']['ids']) for index in group),
+        outputs=outputs, products=products, stage=stage, fingerprint=fingerprint(stage, dataset, params),
+    )
+    dump(done, record)
+    return record
 
 
 def run_batch(recipe_path):
@@ -200,7 +331,7 @@ def run_batch(recipe_path):
                     result['validation']=validate(cfg,out)
                 dump(out/'summary.json',result)
             else:
-                dependency={'calibration':'reference','baseline':'calibration','resample':'baseline'}.get(stage)
+                dependency = STAGE_DEPENDENCIES.get(stage)
                 if dependency and not (stage_path(root,dependency,ds,params)/'summary.json').exists():
                     raise ValueError('Run all '+dependency+' first with these same parameters')
                 keys=list(_groups(ds));results=[]

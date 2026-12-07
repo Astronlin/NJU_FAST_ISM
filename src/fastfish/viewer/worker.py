@@ -3,8 +3,11 @@ import argparse,base64,contextlib,io,json,sys,traceback,zipfile
 from pathlib import Path
 import numpy as np
 from fastfish.processing.session import read_session,write_session,load_session_catalog
-from fastfish.processing.preview import PreviewDataset,C,output_grid,resample
-from fastfish.commands.shell import FishShell,validate_params
+from fastfish.processing.preview import PreviewDataset
+from fastfish.processing.spectral import output_grid, resample
+from fastfish.rfi.detection import C
+from fastfish.commands.shell import FishShell
+from fastfish.processing.settings import validate_params
 from fastfish.processing.workflow import workflow_request
 from fastfish.rfi.catalog import load_catalog
 

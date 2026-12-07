@@ -1,8 +1,9 @@
 """Regress the observed false success after a cube validation failure."""
 import json,tempfile,unittest
 from pathlib import Path
-from unittest.mock import patch
-from fastfish.commands.shell import FishShell,stage_complete
+from unittest.mock import Mock, patch
+from fastfish.commands.shell import FishShell
+from fastfish.processing.jobs import job_snapshot, stage_complete
 
 class Completion(unittest.TestCase):
  def setUp(self):
@@ -21,7 +22,21 @@ class Completion(unittest.TestCase):
  def test_wait_raises_on_real_failure_shape(self):
   self.status('failed');self.write(self.root/'active_job.json',dict(pid=999999,stage='cube',recipe=str(self.folder/'recipe.json'),log='job.log'))
   shell=FishShell(viewer='none');shell._state=lambda:dict(root=str(self.root));shell._data=lambda:None;shell._finish_table=lambda:self.fail('Failed job must not finish its table')
-  with patch('fastfish.commands.shell.owned_process',return_value=False),patch('fastfish.commands.shell.stage_path',return_value=self.folder):
+  with patch('fastfish.commands.shell.job_running',return_value=False),patch('fastfish.commands.shell.job_output',return_value=self.folder):
    with self.assertRaisesRegex(RuntimeError,'did not pass validation'):shell.do_wait('')
+
+ def test_snapshot_checks_running_worker_and_current_validation(self):
+  job = {'pid': 123, 'stage': 'cube', 'log': 'job.log'}
+  process = Mock(pid=123)
+  process.poll.return_value = None
+  self.status('running')
+  self.assertTrue(job_snapshot(self.root, job, self.folder, process)['running'])
+  process.poll.return_value = 0
+  self.status('complete')
+  self.assertFalse(job_snapshot(self.root, job, self.folder, process)['complete'])
+  self.write(self.folder/'validation.json', {'passed': True})
+  snapshot = job_snapshot(self.root, job, self.folder, process)
+  self.assertTrue(snapshot['complete'])
+  self.assertEqual(snapshot['validation'], {'passed': True})
 
 if __name__=='__main__':unittest.main()

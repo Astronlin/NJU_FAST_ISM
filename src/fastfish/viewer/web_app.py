@@ -1,13 +1,8 @@
 """Server-backed IC443 preview windows. Only Run-all actions write products."""
 from pathlib import Path
 import argparse
-import fcntl
 import html
 import json
-import os
-import signal
-import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
@@ -15,7 +10,8 @@ from fastfish.processing.preview import PreviewDataset
 from fastfish.baseline.windows import parse_windows,format_windows
 from fastfish.viewer.baseline_workspace import attach_workspace
 from fastfish.processing.stages import stage_path
-from fastfish.processing.pipeline import dump,read,source_hash
+from fastfish.processing.jobs import active_job, job_snapshot, launch_stage, stage_complete, stop_stage
+from fastfish.processing.settings import validate_params
 from fastfish.rfi.detection import C
 
 
@@ -44,6 +40,7 @@ def display_data(x,columns,start=None,end=None,limit=2200):
 
 
 def build_document(doc,config,selection,root,initial_params=None,initial_index=None,on_settings=None,allow_batches=True):
+    from fastfish.calibration.extracted import calibration_info
     from bokeh.events import Tap,SelectionGeometry
     from bokeh.layouts import column,row
     from bokeh.models import (ColumnDataSource,Range1d,LinearAxis,Button,Div,Spinner,
@@ -68,7 +65,9 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
     scan=Select(title='Scan',value='All',options=['All']+ds.cfg['scans'],width=230,name='scan_filter')
     beams=sorted(set(x['beam'] for x in ds.files));beam=Select(title='Beam',value='All',options=['All']+beams,width=120,name='beam_filter')
     index=Spinner(title='Spectrum index',low=0,high=len(ds.ra)-1,step=1,value=state['index'],width=160,name='spectrum_index')
-    selection_info=Div(text=str(len(ds.ra))+' selected spectra · catalogue '+ds.cfg['rfi_profile'],sizing_mode='stretch_width')
+    profile = ds.cfg.get('rfi_profile') or 'default'
+    selection_info = Div(text=f'{len(ds.ra)} selected spectra · RFI profile {html.escape(profile)}',
+                         sizing_mode='stretch_width')
     arguments=doc.session_context.request.arguments if doc.session_context is not None else {}
     compact=arguments.get('compact',[b'0'])[0] in (b'1','1')
     layout_choice=Select(title='Window layout',value='Side by side',options=['Side by side','Stacked'],width=180,name='window_layout')
@@ -93,8 +92,13 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
     validation=CheckboxGroup(labels=['Optional direct-gridding validation'],active=[],width=300,name='optional_validation')
     make_cube=CheckboxGroup(labels=['Proceed to combined cube after resampling'],active=[0],width=350,name='make_cube')
     ref_channel=Spinner(title='Reference diagnostic frequency · MHz',value=1420.,low=1400,high=1440,step=.122,width=290,name='reference_frequency')
-    nt_cal=Spinner(title='n_t_cal · ON−OFF timestamps (1 = off)',value=ds.cfg.get('n_t_cal',10),low=1,high=3000,step=1,width=360,name='n_t_cal',disabled=not (ds.cfg.get('extracted_cal_root') and ds.cfg.get('tcal_path')))
+    sources = calibration_info(ds.cfg, ds.selection['items'])['reference_sources']
+    uses_psrfits_cal = 'extracted_psrfits_cal' in sources
+    nt_cal=Spinner(title='n_t_cal · ON−OFF timestamps (1 = off)',value=ds.cfg.get('n_t_cal',10),low=1,high=3000,step=1,width=360,name='n_t_cal',disabled=not uses_psrfits_cal)
     nt=Spinner(title='n_t_apply · Tsys-reference timestamps (1 = off)',value=ds.cfg.get('n_t_apply',10),low=1,high=3000,step=1,width=360,name='n_t_apply')
+    remove_cal=CheckboxGroup(labels=['Subtract mean CAL (CRAFTS timing)'],
+                             active=[0] if ds.cfg.get('remove_crafts_cal',False) else [],
+                             disabled=not uses_psrfits_cal,name='remove_crafts_cal')
     batch_status=Div(text='Batch idle. No reduction has been launched.',sizing_mode='stretch_width',name='batch_status')
     previous=Button(label='← Previous spectrum',width=170,name='previous_spectrum')
     next_=Button(label='Next spectrum →',width=170,name='next_spectrum')
@@ -109,7 +113,7 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
     buttons=[]
 
     def params():
-        return dict(baseline_exclusions_kms=parse_windows(exclusions.value_input),n_t_apply=nt.value,n_t_cal=nt_cal.value,baseline=bool(baseline.active),protect_kms=float(protect.value),local_fit_kms=float(local.value),
+        return dict(baseline_exclusions_kms=parse_windows(exclusions.value_input),n_t_apply=nt.value,n_t_cal=nt_cal.value,remove_crafts_cal=bool(remove_cal.active),baseline=bool(baseline.active),protect_kms=float(protect.value),local_fit_kms=float(local.value),
             spectral_mode=mode.value,n_b=int(nb.value),n_g=float(ng.value),native_fwhm_chan=float(nf.value),velocity_range_kms=[float(vmin.value),float(vmax.value)])
 
     def pointing_map(label,rectangle=False):
@@ -307,6 +311,7 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
     exclusions.on_change('value_input',parameters_changed)
     for widget in (nt_cal,nt,protect,local,mode,nb,ng,nf,vmin,vmax):widget.on_change('value',parameters_changed)
     baseline.on_change('active',parameters_changed)
+    remove_cal.on_change('active',parameters_changed)
     ref_channel.on_change('value',lambda attr,old,new:redraw())
     baseline_pol.on_change('value',lambda attr,old,new:redraw())
     compare.on_change('active',lambda attr,old,new:redraw())
@@ -330,34 +335,23 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
         status.text='Preview cancelled; existing curves retained. No products written.'
     cancel.on_click(cancel_preview)
 
-    def alive(pid):
-        try:
-            pid=int(pid);cmd=(Path('/proc')/str(pid)/'cmdline').read_bytes()
-            if b'fastfish.native_stages' not in cmd or str(root/'jobs').encode() not in cmd:return False
-            os.kill(pid,0);return True
-        except (OSError,ValueError,TypeError):return False
-
-    def start_batch(stage,options=None,chain=False,checked=False):
+    def start_batch(stage, options=None, chain=False, checked=False):
         if not allow_batches:
-            batch_status.text='Use STAGE run at the fish prompt to apply the current shared settings.';return
-        # Product writes are confined to this explicit button path and its child.
-        root.mkdir(parents=True,exist_ok=True)
-        with (root/'.launch.lock').open('a+') as lock:
-            fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
-            active_job=root/'active_job.json'
-            if active_job.exists() and alive(read(active_job).get('pid')):
-                batch_status.text='A batch job is already active. Wait or stop it before launching another.';return
-            opts=params() if options is None else options
-            recipe=dict(config=str(ds.config_path),selection=str(ds.selection_path),root=str(root),stage=stage,params=opts,
-                        catalog_sha256=ds.catalog_sha256,source_sha256=source_hash(),validate=checked)
-            key=str(time.time_ns());jobs=root/'jobs';jobs.mkdir(exist_ok=True);p=jobs/(key+'.json');dump(p,recipe)
-            log=jobs/(key+'.log')
-            with log.open('ab') as stream:
-                process=subprocess.Popen([sys.executable,'-m','fastfish.native_stages','--recipe',str(p)],stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
-            dump(active_job,dict(pid=process.pid,stage=stage,log=str(log),recipe=str(p)))
-            state['job']=process;state['chain']=(opts,checked) if chain else None
-            for button in buttons:button.disabled=True
-            batch_status.text='Started '+stage+' for all '+str(len(ds.ra))+' selected spectra. Log: '+str(log)
+            batch_status.text = 'Use STAGE run at the fish prompt to apply the current shared settings.'
+            return
+        try:
+            selected = params() if options is None else options
+            job, process = launch_stage(root, stage, ds, selected, validate=checked)
+        except (OSError, ValueError) as exc:
+            batch_status.text = html.escape(str(exc))
+            return
+        state['job'] = process
+        state['chain'] = (selected, checked) if chain else None
+        for button in buttons:
+            button.disabled = True
+        batch_status.text = 'Started {} for all {} selected spectra. Log: {}'.format(
+            stage, len(ds.ra), html.escape(job['log'])
+        )
 
     def run_button(stage,label,chain=False):
         button=Button(label=label,button_type='primary',width=310,name='run_'+stage)
@@ -367,29 +361,38 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
     stop=Button(label='Stop batch',button_type='warning',width=130,name='stop_batch')
     def stop_batch():
         if not allow_batches:
-            batch_status.text='Use stop at the fish prompt.';return
-        path=root/'active_job.json'
-        if path.exists():
-            pid=read(path).get('pid')
-            if alive(pid):os.killpg(int(pid),signal.SIGTERM)
-        state['chain']=None
+            batch_status.text = 'Use stop at the fish prompt.'
+            return
+        stop_stage(root, state['job'])
+        state['chain'] = None
     stop.on_click(stop_batch)
 
     def poll():
-        process=state['job']
-        if process is not None and process.poll() is not None:
-            result=process.returncode;state['job']=None
-            chain=state['chain'];state['chain']=None
-            if result==0 and chain:
-                start_batch('cube',options=chain[0],checked=chain[1]);return
+        process = state['job']
+        if process is None:
             update_availability()
-            if result!=0:batch_status.text='<b style="color:#b52323">Batch stopped/failed (exit '+str(result)+').</b> Inspect the job log; completed beam checkpoints remain reusable.'
-        path=root/'status.json'
-        if path.exists() and (state['job'] is not None or process is not None):
-            report=read(path)
-            if state['job'] is None and process is not None and process.returncode!=0:return
-            batch_status.text='Batch '+html.escape(json.dumps(report))
-        if state['job'] is None:update_availability()
+            return
+        active = active_job(root)
+        if active is None or active['pid'] != process.pid:
+            state.update(job=None, chain=None)
+            batch_status.text = 'Another job is now recorded for this run directory.'
+            update_availability()
+            return
+        job = job_snapshot(root, active, active['output'], process)
+        if process.poll() is None:
+            batch_status.text = 'Batch ' + html.escape(json.dumps(job))
+            return
+        state['job'] = None
+        chain, state['chain'] = state['chain'], None
+        if process.returncode == 0 and job.get('complete'):
+            if chain:
+                start_batch('cube', options=chain[0], checked=chain[1])
+                return
+            batch_status.text = 'Complete: ' + html.escape(job['path'])
+        else:
+            error = job.get('error', 'Inspect the job log for details.')
+            batch_status.text = 'Batch stopped or failed. ' + html.escape(error)
+        update_availability()
     doc.add_periodic_callback(poll,2000)
     ref_button=run_button('reference','Run all · reference smoothing')
     cal_button=run_button('calibration','Run all · calibration')
@@ -407,9 +410,10 @@ def build_document(doc,config,selection,root,initial_params=None,initial_index=N
             return
         dependencies={cal_button:'reference',baseline_button:'calibration',sample_button:'baseline'}
         ref_button.disabled=False
-        for button,dependency in dependencies.items():button.disabled=not (stage_path(root,dependency,ds,options)/'summary.json').exists()
+        for button, dependency in dependencies.items():
+            button.disabled = not stage_complete(root, stage_path(root, dependency, ds, options))
     tabs=Tabs(tabs=[
-        Panel(title='1 · Reference',child=column(split(column(nt_cal,nt,ref_channel,Div(text='Raw = Tsys calculated with the selected ON−OFF window. Smooth = Tsys-reference application filter, before deriving SCI/Tsys gain. ON−OFF control requires extracted CAL; precomputed Tsys embeds that step. Display is read-only.',sizing_mode='stretch_width'),sizing_mode='stretch_width'),column(ref_time,ref_freq,sizing_mode='stretch_width')),ref_button,sizing_mode='stretch_width')),
+        Panel(title='1 · Reference',child=column(split(column(nt_cal,nt,remove_cal,ref_channel,Div(text='Raw = Tsys before its time filter. The gain fit uses smoothed Tsys. The ON−OFF window applies to extracted PSRFITS CAL with CRAFTS high-cadence timing. Precomputed Tsys supplies the result of that step.',sizing_mode='stretch_width'),sizing_mode='stretch_width'),column(ref_time,ref_freq,sizing_mode='stretch_width')),ref_button,sizing_mode='stretch_width')),
         Panel(title='2 · Calibration',child=column(split(pointing_map('Click a pointing centre'),cal_plot),cal_button,sizing_mode='stretch_width')),
         Panel(title='3 · Baseline',child=column(row(previous,next_,refit,undo,clear),row(protect,local),row(baseline,baseline_pol),row(draw_mode,exclusions),compare,workspace_help,split(pointing_map('Pointing selection'),column(upper,lower,sizing_mode='stretch_width')),Div(text='AA and BB are fitted independently before averaging. Lower panel: corrected AA, BB and mean. Grey: protected H I. Red: RFI fit exclusions. Pale green: local-fit window. Local correction uses the right axis and applies only inside the local-fit window. Wheel/box zoom to inspect the initially clipped H I peak.',sizing_mode='stretch_width'),baseline_button,sizing_mode='stretch_width')),
         Panel(title='4 · Resample / cube',child=column(row(mode,nb),row(ng,nf),row(vmin,vmax),split(pointing_map('Draw rectangle using box-select',True),region_plot),region_label,row(refine,cancel),make_cube,validation,sample_button,sizing_mode='stretch_width'))],name='processing_tabs',sizing_mode='stretch_width')
@@ -445,7 +449,6 @@ def main():
         if args.session_state:
             from fastfish.processing.session import read_session,write_session
             snapshot=read_session(args.session_state);revision=[snapshot['revision']]
-            from fastfish.commands.shell import validate_params
             original_cfg=json.loads(Path(snapshot['config']).read_text())
             def sync(options,index):
                 options=validate_params(original_cfg,options)
