@@ -5,12 +5,14 @@ import fcntl
 import hashlib
 import json
 import multiprocessing
+import os
 import time
 import traceback
 from fastfish.processing.scheduler import memory_map,worker_estimate
 import numpy as np
 from fastfish.baseline.broad import fit_polarization_baselines, reconstruct_polarization_baselines
 from fastfish.calibration.gain import calibrate, reconstruct_calibrated
+from fastfish.calibration.record import SavedGainRecord
 from fastfish.calibration.direct import gain_settings, gain_model
 from fastfish.calibration.inputs import TEMPERATURE, GAIN, CalibrationSeries
 from fastfish.processing.preview import PreviewDataset
@@ -156,36 +158,30 @@ def _calibrate_file(dataset, index, cfg, reference, interpolate, output):
         masks.append(dict(start=selected.start, stop=selected.stop,
                           intervals=fit['intervals'], tracks=fit['tracks']))
 
-    arrays = dict(gain_method=gain_settings(cfg)[0], cal_gain_model=gain_model(cfg), coefficients=np.concatenate(coefficients), reference_edges_ghz=edges, frequency_scale=scales)
     mean_cal_K = mean_cal_spectrum(reference, frequency)
-    if mean_cal_K is not None:
-        arrays['mean_cal_K'] = mean_cal_K
+    gain_record = SavedGainRecord.from_fit(
+        np.concatenate(coefficients),
+        edges,
+        cfg,
+        frequency_scale=scales,
+        mean_cal_K=mean_cal_K,
+    )
     stem = Path(context['entry']['path']).stem
     gain_path = output / (stem + '_calibration.npz')
     mask_path = output / (stem + '_intervals.json')
-    np.savez_compressed(gain_path, **arrays)
+    gain_record.save_npz(gain_path)
     dump(mask_path, masks)
     return [str(gain_path), str(mask_path)]
 
 
 def _calibrated_chunks(dataset, index, context, frequency, cfg, calibration):
     stem = Path(context['entry']['path']).stem
-    with np.load(calibration / (stem + '_calibration.npz')) as record:
-        if str(record.get('gain_method', 'sci_tsys_gain_transfer')) != gain_settings(cfg)[0]:
-            raise ValueError('Saved gain representation has a different calibration method')
-        if gain_settings(cfg)[0] == 'cal_onoff_direct' and str(record.get('cal_gain_model', 'interpolate')) != gain_model(cfg):
-            raise ValueError('Saved gain representation has a different CAL gain model')
-        coefficients = record['coefficients']
-        edges = record['reference_edges_ghz']
-        scales = record['frequency_scale'].copy() if 'frequency_scale' in record.files else dataset.scales(index)
-        if ('mean_cal_K' in record) != cal_subtraction_enabled(cfg):
-            raise ValueError('Saved gains have a different CAL subtraction setting')
-        mean_cal_K = record['mean_cal_K'] if 'mean_cal_K' in record else None
+    gain_record = SavedGainRecord.from_npz(calibration / (stem + '_calibration.npz'))
+    gain_record.validate_against_cfg(cfg, expect_mean_cal=cal_subtraction_enabled(cfg))
+    scales = gain_record.frequency_scale.copy() if gain_record.frequency_scale is not None else dataset.scales(index)
     masks = read(calibration / (stem + '_intervals.json'))
     for chunk, (selected, counts) in enumerate(_native_chunks(context, cfg['chunk_rows'])):
-        temperature = reconstruct_calibrated(
-            counts, frequency, coefficients[selected], edges, cfg, mean_cal_K=mean_cal_K,
-        )
+        temperature = gain_record.reconstruct(counts, frequency, selected, cfg)
         yield chunk, selected, temperature, scales[selected], masks[chunk]['intervals']
 
 
@@ -302,9 +298,17 @@ def run_group(key):
                 products.append(product)
             path = dataset.files[index]['entry']['path']
             print(stage, scan, beam, Path(path).stem, len(dataset.files[index]['coords']['ids']), flush=True)
+    from fastfish.acceleration.runtime import info as _compute_info
     record = dict(
         scan=scan, beam=beam, rows=sum(len(dataset.files[index]['coords']['ids']) for index in group),
         outputs=outputs, products=products, stage=stage, fingerprint=fingerprint(stage, dataset, params),
+        worker=dict(
+            pid=os.getpid(),
+            compute=_compute_info(cfg),
+            gain_method=gain_settings(cfg)[0],
+            cal_gain_model=gain_model(cfg),
+            gpu=bool(cfg.get('gpu', False)),
+        ),
     )
     dump(done, record)
     return record
@@ -369,7 +373,23 @@ def run_batch(recipe_path):
                     status_path=out/'scheduler.json',on_result=completed)
                 results.sort(key=lambda x:(x['scan'],x['beam']))
                 from fastfish.acceleration.runtime import info
-                result=dict(compute=info(dict(ds.cfg,**params)),stage=stage,scan_beams=len(results),spectra=sum(x['rows'] for x in results),seconds=time.time()-started,fingerprint=fingerprint(stage,ds,params))
+                worker_backends = sorted({
+                    r.get('worker', {}).get('compute', {}).get('backend', 'unknown')
+                    for r in results
+                })
+                worker_pids = sorted({
+                    r['worker']['pid'] for r in results if isinstance(r.get('worker'), dict) and 'pid' in r['worker']
+                })
+                result=dict(
+                    compute=info(dict(ds.cfg,**params)),
+                    worker_backends=worker_backends,
+                    worker_pids=worker_pids,
+                    stage=stage,
+                    scan_beams=len(results),
+                    spectra=sum(x['rows'] for x in results),
+                    seconds=time.time()-started,
+                    fingerprint=fingerprint(stage,ds,params),
+                )
                 if stage=='resample':dump(out/'processed.json',results)
                 dump(out/'summary.json',result)
             dump(root/'status.json',dict(stage=stage,state='complete',output=str(out),summary=result))
@@ -377,6 +397,32 @@ def run_batch(recipe_path):
         except Exception as e:
             dump(root/'status.json',dict(stage=stage,state='failed',error=str(e),output=str(out)))
             raise
+
+
+def run_stage_engine(config_path, selection_path, root, stage, params=None, *, validate=False, teaching=False):
+    """Unified synchronous entry point to run one stage via the shared stage engine."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    ds = PreviewDataset(config_path, selection_path, memory_mib=128)
+    merged_params = dict(params or {})
+    recipe_dir = root / 'jobs'
+    recipe_dir.mkdir(parents=True, exist_ok=True)
+    recipe_path = recipe_dir / f'{stage}_{int(time.time() * 1000)}.json'
+    recipe = dict(
+        config=str(Path(config_path).resolve()),
+        selection=str(Path(selection_path).resolve()),
+        root=str(root.resolve()),
+        stage=stage,
+        params=merged_params,
+        validate=bool(validate),
+        teaching_example=bool(teaching),
+        catalog_sha256=ds.catalog_sha256,
+        source_sha256=source_hash(),
+    )
+    dump(recipe_path, recipe)
+    run_batch(recipe_path)
+    out = stage_path(root, stage, ds, merged_params)
+    return read(out / 'summary.json')
 
 
 if __name__=='__main__':

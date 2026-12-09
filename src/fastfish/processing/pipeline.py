@@ -539,12 +539,40 @@ def validate(cfg, root):
     return report
 
 
-def run_stage(config, stage):
+def run_stage(config, stage, *, selection=None, engine='auto'):
     if stage not in STEPS:
         raise ValueError('Unknown step: '+stage)
     cfg, root=configure(config)
-    if cfg.get('gain_method', 'sci_tsys_gain_transfer') != 'sci_tsys_gain_transfer':
-        raise ValueError('Direct CAL gain uses the fish prompt workflow (tsyscal/applycal/baseline/table/xy_map)')
+    use_shared = (engine == 'shared') or (
+        engine == 'auto' and (
+            selection is not None
+            or cfg.get('gain_method', 'sci_tsys_gain_transfer') != 'sci_tsys_gain_transfer'
+        )
+    )
+    if use_shared:
+        sel_path = Path(selection) if selection is not None else (root / 'selection.json')
+        if not sel_path.is_file():
+            raise ValueError(
+                'Shared stage engine requires a selection.json (run `fish` -> `go where` or pass --selection)'
+            )
+        from fastfish.processing.stages import run_stage_engine
+        from fastfish.processing.settings import defaults
+        params = defaults(cfg)
+        stage_map = {
+            'reduce': ('reference', 'calibration', 'baseline', 'resample'),
+            'grid': ('cube',),
+            'combine': ('cube',),
+            'validate': ('cube',),
+        }
+        if stage not in stage_map:
+            raise ValueError(f'Stage {stage!r} is handled by `fish` session setup (e.g. `go where` / `catalog`)')
+        results = {}
+        for shared_stage in stage_map[stage]:
+            results[shared_stage] = run_stage_engine(
+                config, sel_path, root, shared_stage, params,
+                validate=(stage == 'validate'),
+            )
+        return results
     with (root/'.pipeline.lock').open('a+') as lock:
         fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         result=globals()['identify_rfi' if stage=='rfi' else stage](cfg,root)
@@ -556,9 +584,11 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stage',choices=STEPS+('all',))
     parser.add_argument('--config',required=True)
+    parser.add_argument('--selection',default=None,help='Optional selection.json to run via the shared stage engine')
+    parser.add_argument('--engine',choices=('auto','shared','legacy'),default='auto')
     args=parser.parse_args()
     for stage in STEPS if args.stage=='all' else (args.stage,):
-        print(stage,json.dumps(run_stage(args.config,stage)),flush=True)
+        print(stage,json.dumps(run_stage(args.config,stage,selection=args.selection,engine=args.engine)),flush=True)
 
 
 if __name__=='__main__':

@@ -12,7 +12,7 @@ from fastfish.processing.settings import STAGE_DEPENDENCIES
 from fastfish.processing.stages import cube_table_path, stage_path
 
 
-STAGE_WORKER = 'fastfish.native_stages'
+STAGE_WORKER = 'fastfish.processing.stages'
 STAGE_COMMANDS = {
     'reference': 'tsyscal run',
     'calibration': 'applycal run',

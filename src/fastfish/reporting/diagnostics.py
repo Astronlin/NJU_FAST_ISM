@@ -244,18 +244,17 @@ def export_report(session, output, samples=8, stage_roots=None):
             except (ValueError,KeyError,OSError) as error: figures['02_cal_reference'].append(missing(label+' reference',error))
             try:
                 path=folders['calibration']/(stem+'_calibration.npz');receipt(path)
-                with np.load(path) as record: saved={k:record[k] for k in record.files}
+                from fastfish.calibration.record import SavedGainRecord
+                gain_record=SavedGainRecord.from_npz(path)
                 raw=ds.raw(fi,ch)[row:row+1]
-                method=str(saved.get('gain_method','sci_tsys_gain_transfer'))
+                method=gain_record.gain_method
                 if ref is None: raise ValueError('Saved temperature reference unavailable')
-                model_cfg=dict(cfg,gain_method=method,cal_gain_model=str(saved.get('cal_gain_model','interpolate')))
-                if 'frequency_scale' in saved:
-                    scale=saved['frequency_scale'][local:local+1]
+                model_cfg=dict(cfg,gain_method=method,cal_gain_model=gain_record.cal_gain_model)
+                if gain_record.frequency_scale is not None:
+                    scale=gain_record.frequency_scale[local:local+1]
                     velocity=(1-f*scale[0]/cfg['rest_freq_ghz'])*299792.458
-                mean_cal=saved.get('mean_cal_K')
-                cal_options={'mean_cal_K':mean_cal} if mean_cal is not None else {}
-                pol=reconstruct_calibrated(raw,f,saved['coefficients'][local:local+1],saved['reference_edges_ghz'],model_cfg,**cal_options)
-                gain=1/reconstruct_calibrated(np.ones_like(raw),f,saved['coefficients'][local:local+1],saved['reference_edges_ghz'],model_cfg)
+                pol=gain_record.reconstruct(raw,f,slice(local,local+1),model_cfg)
+                gain=gain_record.evaluate_gain(f,slice(local,local+1),model_cfg)
                 fig,axes=plt.subplots(2,2,figsize=(8.27,9))
                 cf=ref['frequency_ghz'];edges=channel_edges(cf);se=channel_edges(f)
                 contained=(edges[:-1]>=se[0])&(edges[1:]<=se[-1]);cf=cf[contained]

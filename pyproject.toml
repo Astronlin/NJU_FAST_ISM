@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fastfish"
-version = "0.1.1"
+version = "0.2.0"
 description = "Step-by-step FAST Pulsar+Spectral calibration and imaging"
 requires-python = ">=3.8"
 dependencies = ["numpy>=1.22", "scipy>=1.8", "astropy>=5", "pandas>=1.4", "openpyxl>=3", "matplotlib>=3.5"]
