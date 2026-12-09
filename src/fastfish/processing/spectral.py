@@ -100,7 +100,7 @@ def gaussian_to_fwhm(data, n_g, native_fwhm_chan=1., axis=1, min_coverage=1.):
     return np.divide(total, support, out=np.full_like(total, np.nan), where=support >= min_coverage-1e-9)
 
 
-def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), degree=3, clip_sigma=4., return_coefficients=False, evaluate=True, gpu_cfg=None):
+def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), degree=3, clip_sigma=4., return_coefficients=False, evaluate=True, gpu_cfg=None, diagnostics=False):
     """Fit positive, smooth counts/K gains independently per time and auto-pol.
 
     Science power is averaged onto fully covered PSR channels. PSR channels
@@ -129,9 +129,14 @@ def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), deg
     x = (cal_freq-midpoint)/halfspan; q = (spec_freq-midpoint)/halfspan
     result = np.full(spec_data.shape, np.nan, dtype=float) if evaluate else None; rejected = 0
     coefficients = np.full((len(spec_data),2,degree+1),np.nan) if return_coefficients else None
+    if diagnostics:
+        candidate_gain = np.full((len(spec_data), len(cal_freq), 2), np.nan)
+        used_anchors = np.zeros_like(candidate_gain, dtype=bool)
     for pol in range(min(2, spec_data.shape[2], tpsr.shape[1])):
         reference = tpsr[:, pol, :]
         ratio = np.divide(coarse[:, :, pol], reference, out=np.full_like(reference, np.nan, dtype=float), where=reference > 0)
+        if diagnostics:
+            candidate_gain[:, :, pol] = ratio
         if gpu_cfg and gpu_cfg.get('gpu',False):
             from fastfish.acceleration.numerics import log_gain
             fitted,count=log_gain(ratio,coverage[:,:,pol],allowed,x,degree,clip_sigma,gpu_cfg)
@@ -162,6 +167,8 @@ def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), deg
                 raise ValueError('Calibration anchors must span the science band centre')
             if return_coefficients:
                 coefficients[row,pol]=coeff
+            if diagnostics:
+                used_anchors[row, :, pol] = good
             if evaluate:
                 gain = np.exp(np.polynomial.polynomial.polyval(q, coeff))
                 # No extrapolation beyond the calibration reference channel support.
@@ -170,6 +177,10 @@ def frequency_gain(spec_data, spec_freq, tpsr, cal_freq, excluded_ranges=(), deg
             rejected += initial-int(good.sum())
     info = {'degree':int(degree), 'sigma_clip':float(clip_sigma), 'rejected_anchors':rejected,
             'model':'log-polynomial relative backend gain; top-hat PSR matching assumption'}
+    if diagnostics:
+        info.update(anchor_frequency_ghz=cal_freq, candidate_gain=candidate_gain,
+                    used_anchors=used_anchors, eligible_channels=allowed,
+                    used_anchors_available=not bool(gpu_cfg and gpu_cfg.get('gpu', False)))
     if return_coefficients:
         info['coefficients']=coefficients
         info['reference_edges_ghz']=[float(all_edges[0]),float(all_edges[-1])]

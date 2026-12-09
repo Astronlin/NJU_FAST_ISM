@@ -11,6 +11,8 @@ from fastfish.processing.scheduler import memory_map,worker_estimate
 import numpy as np
 from fastfish.baseline.broad import fit_polarization_baselines, reconstruct_polarization_baselines
 from fastfish.calibration.gain import calibrate, reconstruct_calibrated
+from fastfish.calibration.direct import gain_settings, gain_model
+from fastfish.calibration.inputs import TEMPERATURE, GAIN, CalibrationSeries
 from fastfish.processing.preview import PreviewDataset
 from fastfish.processing.settings import (
     BASELINE_DEFAULTS, REFERENCE_DEFAULTS, SPECTRAL_DEFAULTS, STAGE_DEPENDENCIES,
@@ -37,8 +39,20 @@ def fingerprint(stage,ds,params,*,source_sha256=None):
         gpu=bool(params.get('gpu', ds.cfg.get('gpu', False))),
     )
     record.update({key: params.get(key, default) for key, default in REFERENCE_DEFAULTS.items()})
+    method, sigma = gain_settings(dict(ds.cfg, **params))
+    if method != 'sci_tsys_gain_transfer' or sigma:
+        record.update(gain_method=method, gain_sigma_mhz=sigma)
+        if method == 'cal_onoff_direct':
+            record['cal_gain_model'] = gain_model(dict(ds.cfg, **params))
     if cal_subtraction_enabled(dict(ds.cfg, **params)):
         record['remove_crafts_cal'] = True
+    if stage == 'calibration':
+        # RFI identification inside calibrate() depends on this width too.
+        # Keep default-width historical receipts compatible; nondefault widths
+        # must no longer share a calibration fingerprint with the default.
+        protected_width = float(params.get('protect_kms', ds.cfg.get('protect_kms', 250.)))
+        if protected_width != 250.:
+            record['gain_protect_kms'] = protected_width
     if stage in ('baseline', 'resample', 'cube'):
         record['baseline'] = {key: params[key] for key in BASELINE_DEFAULTS if key != 'baseline_exclusions_kms'}
         record['baseline']['baseline_exclusions_kms'] = params.get('baseline_exclusions_kms', [])
@@ -91,10 +105,13 @@ def _reference_files(dataset, group, cfg, output):
     times = [dataset.files[index]['coords']['mjd'][[0, -1]] for index in group]
     bounds = np.concatenate(times)
     reference = read_reference(dataset.files[first], bounds.min(), bounds.max(), dataset.frequency(first), cfg)
-    fields = ('mjd', 'frequency_ghz', 'smoothed', 'cal_frequency_ghz', 'mean_cal_K')
+    fields = ('mjd', 'frequency_ghz', 'smoothed', 'cal_frequency_ghz', 'mean_cal_K', 'gain')
     reference_path = output / 'temperature_reference.npz'
     provenance_path = output / 'reference_provenance.json'
-    np.savez_compressed(reference_path, **{key: reference[key] for key in fields if key in reference})
+    series = CalibrationSeries.from_reference(reference)
+    payload = {key: reference[key] for key in fields if key in reference}
+    payload.update(series.metadata())
+    np.savez_compressed(reference_path, **payload)
     dump(provenance_path, reference['info'])
     return [str(reference_path), str(provenance_path)]
 
@@ -112,6 +129,11 @@ def _native_chunks(context, chunk_rows):
 def _load_reference(folder, cfg):
     with np.load(folder / 'temperature_reference.npz') as record:
         reference = {key: record[key] for key in record.files}
+    series = CalibrationSeries.from_reference(reference)
+    expected = GAIN if gain_settings(cfg)[0] == 'cal_onoff_direct' else TEMPERATURE
+    if series.kind != expected:
+        raise ValueError('Saved reference has a different gain method / calibration quantity')
+    reference.update(series.metadata())
     if ('mean_cal_K' in reference) != cal_subtraction_enabled(cfg):
         raise ValueError('Saved temperature reference has a different CAL subtraction setting')
     return reference
@@ -134,7 +156,7 @@ def _calibrate_file(dataset, index, cfg, reference, interpolate, output):
         masks.append(dict(start=selected.start, stop=selected.stop,
                           intervals=fit['intervals'], tracks=fit['tracks']))
 
-    arrays = dict(coefficients=np.concatenate(coefficients), reference_edges_ghz=edges, frequency_scale=scales)
+    arrays = dict(gain_method=gain_settings(cfg)[0], cal_gain_model=gain_model(cfg), coefficients=np.concatenate(coefficients), reference_edges_ghz=edges, frequency_scale=scales)
     mean_cal_K = mean_cal_spectrum(reference, frequency)
     if mean_cal_K is not None:
         arrays['mean_cal_K'] = mean_cal_K
@@ -149,6 +171,10 @@ def _calibrate_file(dataset, index, cfg, reference, interpolate, output):
 def _calibrated_chunks(dataset, index, context, frequency, cfg, calibration):
     stem = Path(context['entry']['path']).stem
     with np.load(calibration / (stem + '_calibration.npz')) as record:
+        if str(record.get('gain_method', 'sci_tsys_gain_transfer')) != gain_settings(cfg)[0]:
+            raise ValueError('Saved gain representation has a different calibration method')
+        if gain_settings(cfg)[0] == 'cal_onoff_direct' and str(record.get('cal_gain_model', 'interpolate')) != gain_model(cfg):
+            raise ValueError('Saved gain representation has a different CAL gain model')
         coefficients = record['coefficients']
         edges = record['reference_edges_ghz']
         scales = record['frequency_scale'].copy() if 'frequency_scale' in record.files else dataset.scales(index)

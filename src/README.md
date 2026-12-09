@@ -296,3 +296,17 @@ with `python -m unittest discover -s tests -p test_cal_extract_batch.py -v`.
 
 See [tests/README.md](../tests/README.md) for the purpose and requirements of the
 maintained tests. Test age alone does not establish that a regression is obsolete.
+
+`fastfish/calibration/direct.py`：显式配对的谱线 CAL ON/OFF 交换格式、直接增益、MHz 频率平滑和参考文件生成；默认增益转移路径仍在 `gain.py` / `extracted.py`。
+
+处理结果可通过 `diagnostics --samples 8` 导出独立步骤 PDF 和合并 QA 文档；见 `fastfish/reporting/diagnostics.py` 与 `docs/diagnostic_reports_zh.md`。
+
+### Final CAL gain curve
+
+`calibration/curve.py` fits the optional CAL-derived log-cubic gain after reference construction/time interpolation. `calibration/gain.py` chooses the curve and applies it to native science channels; it also reconstructs saved coefficients. `calibration/direct.py` owns `cal_gain_model` validation/defaults. Acquisition pairing and reference smoothing remain separate.
+
+For `gain_method=cal_onoff_direct`, choose `cal_gain_model=interpolate` (default) or `log_cubic` in the FISH shell or workflow GUI. The fit uses H I/RFI-excluded positive anchors and preserves the input median K/count conversion within +/-0.125 MHz of H I. It does not smooth science spectra. SCI/Tsys gain transfer is unchanged. Details: [CAL gain options](../docs/direct_cal_gain_zh.md).
+
+### Calibration input boundary
+
+`calibration/inputs.py` defines `CalibrationSeries` (reference-temperature K versus gain count/K), `PairedCalInput`, axis/unit validation, FITS declarations and the compatibility boundary for old dictionaries/NPZ records. Reference arrays retain `(time, polarization, frequency)` and AA/BB; SCI arrays retain their existing order. New stage references persist explicit metadata without pickle. Numerical reference construction/application remains in the existing modules. See [the input contract](../docs/calibration_input_contract.md).

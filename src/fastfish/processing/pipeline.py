@@ -543,6 +543,8 @@ def run_stage(config, stage):
     if stage not in STEPS:
         raise ValueError('Unknown step: '+stage)
     cfg, root=configure(config)
+    if cfg.get('gain_method', 'sci_tsys_gain_transfer') != 'sci_tsys_gain_transfer':
+        raise ValueError('Direct CAL gain uses the fish prompt workflow (tsyscal/applycal/baseline/table/xy_map)')
     with (root/'.pipeline.lock').open('a+') as lock:
         fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         result=globals()['identify_rfi' if stage=='rfi' else stage](cfg,root)

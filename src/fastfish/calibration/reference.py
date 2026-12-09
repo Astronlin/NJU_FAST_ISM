@@ -7,6 +7,7 @@ from scipy.ndimage import uniform_filter1d
 from scipy.interpolate import interp1d
 from fastfish.pointing.telemetry import telemetry_cache  # historical import path
 from fastfish.io.fits_stream import fixed_table
+from fastfish.calibration.inputs import TEMPERATURE, declare_reference, write_fits_contract, validate_fits_contract
 
 REFERENCE_DEFAULTS = {'n_t_cal': 10, 'n_t_apply': 10}
 
@@ -51,6 +52,7 @@ def write_tsys_reference(path, mjd, frequency_mhz, temperature_K):
     if np.isinf(temperature).any():
         raise ValueError('Tsys values must be finite Kelvin or NaN')
     primary = fits.PrimaryHDU()
+    write_fits_contract(primary.header, TEMPERATURE)
     primary.header['OBSNCHAN'] = channels
     primary.header['OBSBW'] = channels * step
     primary.header['OBSFREQ'] = frequency[0] + channels * step / 2
@@ -101,16 +103,20 @@ def smooth_temperature_reference(temperature_K, rows):
     return np.divide(total, support, out=np.full_like(total, np.nan), where=support >= .9)
 
 
-def reference_data(path, tmin, tmax, science_freq, verify=False, n_t=10):
+def reference_data(path, tmin, tmax, science_freq, verify=False, n_t=10, *, context_rows=0):
     n_t=smoothing_rows(n_t)
     with fixed_table(path,extension=2,random_access=True) as (tab,h):
+        declared_contract = validate_fits_contract(h[0].header, TEMPERATURE)
+        time_unit = h[2].columns['MJD'].unit
+        if time_unit and time_unit.strip() not in ('d', 'day', 'days'):
+            raise ValueError('Temperature reference MJD must be in days')
         times=tab['MJD'];n=len(times)
         if n<2:
             raise ValueError('Temperature reference needs at least two MJD rows')
         if tmin<float(times[0]) or tmax>float(times[-1]):
             raise ValueError('Selected science spectra extend beyond temperature reference')
         # Enough context for the chosen filter; retain a useful diagnostic time span.
-        pad=max(160,(n_t+1)//2+2)
+        pad=max(160,(n_t+1)//2+2,(context_rows+1)//2+2)
         i0=max(0,bracket(times,tmin)-pad);i1=min(n,bracket(times,tmax,True)+pad)
         nf=int(h[0].header['OBSNCHAN']);df=float(h[1].header['CHAN_BW'])/1e3
         spectra = tab['TSYS_PSR']
@@ -142,10 +148,11 @@ def reference_data(path, tmin, tmax, science_freq, verify=False, n_t=10):
               'time_slice':[i0,i1],'frequency_slice':[int(j0),int(j1)],
               'nonfinite_input_fraction':float((~finite).mean()),'minimum_smoothing_support':.9,
               'finite_channel_full_filter_comparison_max_K':max(errors) if errors else None}
-    return dict(mjd=tt, frequency_ghz=cf, raw=temp, smoothed=smoothed, info=info)
+    return declare_reference(dict(mjd=tt, frequency_ghz=cf, raw=temp, smoothed=smoothed, info=info),
+                             TEMPERATURE, legacy_inferred=not declared_contract)
 
 
 # Kept for reference. The current pipeline has no callers.
-# def reference_slice(path, tmin, tmax, science_freq, verify=False, n_t=10):
+# def reference_slice(path, tmin, tmax, science_freq, verify=False, n_t=10, *, context_rows=0):
 #     pack=reference_data(path,tmin,tmax,science_freq,verify=verify,n_t=n_t)
 #     return interp1d(pack["mjd"],pack["smoothed"],axis=0,bounds_error=True),pack["frequency_ghz"],pack["info"]

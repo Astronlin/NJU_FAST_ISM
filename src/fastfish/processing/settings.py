@@ -5,6 +5,7 @@ from fastfish.acceleration.runtime import options
 from fastfish.baseline.components import default_components, normalize_components
 from fastfish.baseline.windows import normalize_windows
 from fastfish.calibration.extracted import cal_subtraction_enabled
+from fastfish.calibration.direct import GAIN_DEFAULTS, gain_settings
 from fastfish.calibration.reference import REFERENCE_DEFAULTS, smoothing_rows
 from fastfish.processing.spectral import output_grid
 
@@ -33,8 +34,8 @@ STAGE_DEPENDENCIES = {
     'cube': 'resample',
 }
 STAGE_PARAMS = {
-    'reference': (*REFERENCE_DEFAULTS, 'remove_crafts_cal', 'gpu'),
-    'calibration': (*REFERENCE_DEFAULTS, 'gpu'),
+    'reference': (*GAIN_DEFAULTS, *REFERENCE_DEFAULTS, 'remove_crafts_cal', 'gpu'),
+    'calibration': (*GAIN_DEFAULTS, *REFERENCE_DEFAULTS, 'gpu'),
     'baseline': ('baseline', 'baseline_components', 'protect_kms', 'baseline_exclusions_kms', 'gpu'),
     'resample': (*SPECTRAL_DEFAULTS, 'gpu'),
     'cube': ('gpu',),
@@ -44,6 +45,7 @@ STAGE_PARAMS = {
 def processing_defaults():
     """Defaults for a new observation project."""
     return dict(
+        **GAIN_DEFAULTS,
         **REFERENCE_DEFAULTS,
         **dict(BASELINE_DEFAULTS, baseline_exclusions_kms=[]),
         **dict(SPECTRAL_DEFAULTS, velocity_range_kms=list(SPECTRAL_DEFAULTS['velocity_range_kms'])),
@@ -59,7 +61,7 @@ def defaults(cfg):
     """Read effective user-facing defaults from an observation configuration."""
     settings = {
         key: cfg.get(key, default)
-        for group in (REFERENCE_DEFAULTS, BASELINE_DEFAULTS, SPECTRAL_DEFAULTS)
+        for group in (GAIN_DEFAULTS, REFERENCE_DEFAULTS, BASELINE_DEFAULTS, SPECTRAL_DEFAULTS)
         for key, default in group.items()
     }
     settings['n_t_apply'] = cfg.get('n_t_apply', cfg.get('n_t', REFERENCE_DEFAULTS['n_t_apply']))
@@ -71,6 +73,14 @@ def defaults(cfg):
 
 def validate_params(cfg, params):
     settings = dict(params)
+    for key, value in GAIN_DEFAULTS.items():
+        settings.setdefault(key, cfg.get(key, value))
+    method, sigma = gain_settings(settings)
+    if method == 'cal_onoff_direct' and settings.get('gpu', cfg.get('gpu', False)):
+        raise ValueError('Direct CAL gain currently runs on CPU; set gpu false')
+    settings['gain_sigma_mhz'] = sigma
+    if method == 'cal_onoff_direct' and (not cfg.get('tsys_root') or settings.get('remove_crafts_cal', cfg.get('remove_crafts_cal', False))):
+        raise ValueError('Direct gain requires tsys_root with paired CAL_INPUTS, CAL-OFF science, and remove_crafts_cal=false')
     settings.setdefault('gpu', cfg.get('gpu', False))
     settings.setdefault('remove_crafts_cal', cal_subtraction_enabled(cfg))
     if cal_subtraction_enabled(settings) and (

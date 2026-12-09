@@ -1,5 +1,7 @@
 # FISH 中文操作指南
 
+所有命令、参数、默认值及示例见[完整命令参考（英文）](command_reference.md)。
+
 FISH（FAST Interstellar HI）将 FAST 光谱处理成公共 LSRK 速度轴上的光谱表和 FITS 立方体。安装后，可直接[处理自己的观测](#处理自己的观测)，也可以[跟做内置 Sun17 示例](#运行内置-sun17-示例)。两条路线都可以使用 FISH 命令行或 Qt。
 
 ## 安装 FISH
@@ -343,3 +345,11 @@ Jiang 等人的 Fig. 7 容易让人把水平的波束轴理解为机械零位。
 我们先用正确的天空转角配合原有波束偏移表，在球面上计算各波束位置，验证了转角修正
 能消除大部分相对指向差异。这种近似保持各波束到 M01 的角距离。FISH 现默认使用完整舱姿态
 逐波束计算三维指向，球面近似保留作比较和旧遥测的备选。实际使用方式见[打开 SCI 并计算指向](#打开-sci-并计算指向)。
+
+直接 CAL 增益的参数与输入格式见[谱线终端 CAL ON/OFF 直接增益定标](direct_cal_gain_zh.md)。
+
+处理结果可通过 `diagnostics --samples 8` 导出独立步骤 PDF 和合并 QA 文档；见 [诊断说明](diagnostic_reports_zh.md)。
+
+CAL 直接增益可用 `set cal_gain_model log_cubic` 选择最终对数三次曲线；默认 `interpolate`。此选项位于 Qt 的 Apply calibration → Final CAL gain curve，详见[直接 CAL 增益](direct_cal_gain_zh.md#最终-cal-增益曲线)。
+
+定标输入现在明确区分参考温度（K）、直接增益（count/K）和配对 CAL（ON/OFF counts、Tcal K）。新参考文件保存单位、时间与轴顺序；旧格式按既有约定读取并记录推断。详见[定标输入接口](calibration_input_contract.md)。

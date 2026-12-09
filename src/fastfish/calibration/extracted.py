@@ -17,6 +17,8 @@ from fastfish.calibration.reference import (
     smooth_temperature_reference, smoothing_rows,
 )
 from fastfish.io.fits_stream import fixed_table
+from fastfish.calibration.direct import gain_settings, read_direct_reference
+from fastfish.calibration.inputs import TEMPERATURE, CalibrationSeries, declare_reference
 
 SCI_TSYS_GAIN_TRANSFER = 'sci_tsys_gain_transfer'
 CRAFTS_ON_TICKS = 20480
@@ -40,11 +42,18 @@ def mean_cal_spectrum(reference, frequency):
 
 
 def temperature_interpolator(reference):
-    """Match the reference temperature to the CAL exposure of the science spectrum."""
-    interpolate = interp1d(reference['mjd'], reference['smoothed'], axis=0, bounds_error=True)
+    """Interpolate the declared quantity; historical function name is retained.
+
+    Temperature references return K; direct-gain references return count/K.
+    The explicit kind is validated before either quantity reaches calibration.
+    """
+    series = CalibrationSeries.from_reference(reference)
+    interpolate = series.interpolator()
     mean_cal = mean_cal_spectrum(reference, reference['frequency_ghz'])
     if mean_cal is None:
         return interpolate
+    if series.kind != TEMPERATURE:
+        raise ValueError('Mean CAL addition requires a temperature reference, not gain samples')
 
     def with_mean_cal(mjd):
         off = interpolate(mjd)
@@ -127,7 +136,7 @@ def rebuild_reference(paths,tmin,tmax,science_freq,tcal_path,beam,n_t=10,n_t_cal
         pack.update(cal_frequency_ghz=cal_frequency, mean_cal_K=mean_cal)
         pack['info'].update(remove_crafts_cal=True, cal_duty_fraction=CRAFTS_DUTY,
                             gain_reference='PSR OFF reference + duty-weighted Tcal')
-    return pack
+    return declare_reference(pack, TEMPERATURE)
 
 
 def reference_source(ctx, cfg):
@@ -147,13 +156,23 @@ def calibration_info(cfg, items=()):
         sources = ['precomputed_tsys']
     else:
         sources = sorted({reference_source(item, cfg) for item in (items or ({},))})
-    return dict(reference_sources=sources, gain_method=SCI_TSYS_GAIN_TRANSFER)
+    info = dict(reference_sources=sources, gain_method=gain_settings(cfg)[0])
+    if info['gain_method'] == 'cal_onoff_direct':
+        info['gain_sigma_mhz'] = gain_settings(cfg)[1]
+    return info
 
 
 def read_reference(ctx,tmin,tmax,science_freq,cfg):
     remove_cal=cal_subtraction_enabled(cfg)
     n_t_cal, n_t = reference_smoothing_rows(cfg)
     source = reference_source(ctx, cfg)
+    if gain_settings(cfg)[0] == 'cal_onoff_direct':
+        if remove_cal or source != 'precomputed_tsys':
+            raise ValueError('Direct gain needs paired CAL_INPUTS in an imported Tsys.fits and CAL-OFF science rows')
+        check_reference_file(ctx)
+        pack = read_direct_reference(ctx['reference'], tmin, tmax, science_freq, cfg)
+        check_reference_file(ctx)
+        return pack
     if source == 'precomputed_tsys':
         if remove_cal:
             raise ValueError('remove_crafts_cal requires extracted CRAFTS CAL and its Tcal file')

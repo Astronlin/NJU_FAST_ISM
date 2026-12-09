@@ -25,7 +25,31 @@ def preview_arrays(ds,s,view=None):
     if view=='Apply calibration':
         cal=ds.calibrated(fi,ch,params);sc=cal['scales'][row];f=cal['frequency_ghz']
         intervals=np.asarray(cal['intervals'],dtype=float).reshape(-1,2)
-        return dict(velocity=(1-f*sc/ds.cfg['rest_freq_ghz'])*C,
+        diagnostic = cal.get('gain_diagnostics')
+        gain_arrays = {}
+        if diagnostic is not None:
+            anchor_frequency = diagnostic['anchor_frequency_ghz']
+            effective = dict(ds.cfg, **params)
+            direct = effective.get('gain_method') == 'cal_onoff_direct'
+            coefficients = cal['coefficients'][row]
+            cubic_cal = direct and effective.get('cal_gain_model', 'interpolate') == 'log_cubic'
+            if direct and not cubic_cal:
+                from scipy.interpolate import interp1d
+                gain_model = interp1d(cal['reference_edges_ghz'], coefficients, axis=0, bounds_error=False)(f)
+                anchor_model = coefficients
+            else:
+                midpoint, halfspan = (f[0]+f[-1])/2, (f[-1]-f[0])/2
+                gain_model = np.exp(np.polynomial.polynomial.polyval((f-midpoint)/halfspan, coefficients.T)).T
+                supported = (f >= cal['reference_edges_ghz'][0]) & (f <= cal['reference_edges_ghz'][-1])
+                gain_model[~supported] = np.nan
+                anchor_model = np.exp(np.polynomial.polynomial.polyval((anchor_frequency-midpoint)/halfspan, coefficients.T)).T
+            gain_arrays = dict(gain_frequency_mhz=f*1000, gain_model=gain_model,
+                gain_anchor_frequency_mhz=anchor_frequency*1000, gain_candidates=diagnostic['candidate_gain'][row],
+                gain_anchor_model=anchor_model, gain_used=diagnostic['used_anchors'][row],
+                gain_eligible=diagnostic['eligible_channels'], gain_used_available=np.asarray(diagnostic['used_anchors_available']),
+                gain_degree=np.asarray(3 if cubic_cal else -1 if direct else effective['gain_degree']),
+                gain_cal_source=np.asarray(direct))
+        return dict(**gain_arrays, velocity=(1-f*sc/ds.cfg['rest_freq_ghz'])*C,
             raw_pol=cal['raw_pol'][row],pol=cal['pol'][row],
             rfi_velocity=(1-intervals/1000*sc/ds.cfg['rest_freq_ghz'])*C),dict(preview_view=view,selection_info=selected)
     point=ds.point(index,params,selected_only=True);cal=point['cal'];fit=point['fit'];f=cal['frequency_ghz']

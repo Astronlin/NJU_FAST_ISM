@@ -21,7 +21,8 @@ LABELS = {
     'full_cabin': 'Beam pointing model',
     'coordinate_frame': 'Map coordinates', 'workers': 'Processing workers',
     'io_workers': 'I/O workers', 'pointing_workers': 'Pointing workers', 'gpu': 'Use CUDA',
-    'n_t_cal': 'ON−OFF smoothing (timestamps)', 'n_t_apply': 'Tsys smoothing (timestamps)',
+    'cal_gain_model': 'Final CAL gain curve', 'gain_method': 'Gain method', 'gain_sigma_mhz': 'CAL/Tcal Gaussian sigma (MHz; 0 = off)',
+    'n_t_cal': 'ON−OFF smoothing (timestamps)', 'n_t_apply': 'Reference / direct-gain smoothing (timestamps)',
     'remove_crafts_cal': 'Subtract mean CAL (CRAFTS timing)',
     'baseline': 'Subtract baseline', 'baseline_components': 'Ordered baseline components',
     'protect_kms': 'Protect H I ± km/s', 'local_fit_kms': 'Legacy local half-width (km/s)',
@@ -418,6 +419,11 @@ class WorkflowDialog(QtWidgets.QDialog):
         self.reference_notes = {}
         for page in ('reference', 'calibration'):
             self.reference_notes[page] = self.note(page, '')
+            self.field(page, 'gain_method', 'choice', ('sci_tsys_gain_transfer', 'cal_onoff_direct'))
+            self.field(page, 'gain_sigma_mhz', 'number', (0, 100), value=0)
+            self.field(page, 'cal_gain_model', 'choice', ('interpolate', 'log_cubic'))
+            self.fields[page]['cal_gain_model'][0].setToolTip(
+                'Direct CAL gain only. Log-cubic excludes H I/RFI anchors and preserves the input conversion median within +/-0.125 MHz of H I. Science channels are not smoothed.')
             for key in ('n_t_cal', 'n_t_apply'):
                 self.field(page, key, 'int', (1, 100000))
         self.field('reference', 'remove_crafts_cal', 'bool')
@@ -522,7 +528,7 @@ class WorkflowDialog(QtWidgets.QDialog):
         options = self.values(page)
         hidden = set()
         sources = self.snapshot.get('calibration', {}).get('reference_sources')
-        if sources == ['precomputed_tsys']:
+        if sources == ['precomputed_tsys'] and options.get('gain_method') != 'cal_onoff_direct':
             hidden = {'n_t_cal', 'remove_crafts_cal'}
         return {key: options[key] for key in STAGE_PARAMS[page] if key in options and key not in hidden}
 
@@ -599,6 +605,11 @@ class WorkflowDialog(QtWidgets.QDialog):
         table['n_g'][0].setEnabled(gaussian)
         table['native_fwhm_chan'][0].setEnabled(gaussian)
         table['n_b'][0].setEnabled(not gaussian)
+        for page in ('reference', 'calibration'):
+            direct = self.fields[page]['gain_method'][0].currentText() == 'cal_onoff_direct'
+            self.fields[page]['gain_sigma_mhz'][0].setEnabled(direct)
+            self.fields[page]['cal_gain_model'][0].setEnabled(direct)
+            self.fields[page]['n_t_cal'][0].setEnabled(direct or self.snapshot.get('calibration', {}).get('reference_sources') != ['precomputed_tsys'])
         source = self.fields['project']['source_kind'][0].currentText()
         visible = {'New observation': {'project', 'inputs', 'root'},
                    'Bundled example': {'root'}, 'Saved session': {'saved'}}[source]
@@ -709,10 +720,15 @@ class WorkflowDialog(QtWidgets.QDialog):
                   'unconfigured': 'Reference input needed'}
         names = ' / '.join(labels[source] for source in sources if source in labels)
         self.reference_notes['reference'].setText(f'Reference input · {names}' if names else '')
-        self.reference_notes['calibration'].setText(f'SCI/Tsys gain transfer · {names}' if names else '')
+        method = state.get('params', {}).get('gain_method', 'sci_tsys_gain_transfer')
+        direct = method == 'cal_onoff_direct'
+        description = 'Direct CAL gain: smooth(ON−OFF)/smooth(Tcal); CAL-OFF science rows' if direct else 'SCI/Tsys gain transfer (log-polynomial)'
+        if direct:
+            description += ' · Final curve: ' + state.get('params', {}).get('cal_gain_model', 'interpolate')
+        self.reference_notes['calibration'].setText(f'{description} · {names}')
         use_precomputed = sources == ['precomputed_tsys']
         for page in self.reference_notes:
-            self.fields[page]['n_t_cal'][0].setEnabled(not use_precomputed)
+            self.fields[page]['n_t_cal'][0].setEnabled(not use_precomputed or direct)
         self.fields['reference']['remove_crafts_cal'][0].setEnabled(not use_precomputed)
         self.teaching_cube_note.setVisible(bool(state.get('teaching_example')))
         if (state.get('path'), state.get('cube_cell_arcmin')) != (

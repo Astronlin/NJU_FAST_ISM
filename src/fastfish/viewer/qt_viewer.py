@@ -154,6 +154,8 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.scan_colors_button=QtWidgets.QToolButton();self.scan_colors_button.setText('Scan colors');self.scan_colors_button.setCheckable(True);self.scan_colors_button.setChecked(True);self.scan_colors_button.setToolTip('Color footprint points by scan; turn off for a single color. Open the arrow menu for the legend.');self.scan_colors_button.toggled.connect(self.update_footprint);bar.addWidget(self.scan_colors_button)
         color_menu=QtWidgets.QMenu(self.scan_colors_button);self.scan_legend_action=color_menu.addAction('Show scan legend');self.scan_legend_action.triggered.connect(self.show_scan_legend);self.scan_legend_action.setEnabled(False);self.scan_colors_button.setMenu(color_menu);self.scan_colors_button.setPopupMode(QtWidgets.QToolButton.MenuButtonPopup)
         self.region_button=QtWidgets.QPushButton('Region mean (≤128)');bar.addWidget(self.region_button);self.region_button.clicked.connect(self.region_mean)
+        self.gain_dialog=None
+        self.gain_button=QtWidgets.QPushButton('Gain…');bar.addWidget(self.gain_button);self.gain_button.clicked.connect(self.show_gain)
         self.component_curves=[]
         self.graph=pg.GraphicsLayoutWidget();self.graph.setMinimumSize(300,200);outer.addWidget(self.graph,1)
         self.map=self.graph.addPlot(row=0,col=0,rowspan=2,viewBox=ClassViewBox(),title='Pointing footprint · click to select');self.map.setLabel('bottom','RA',units='deg');self.map.setLabel('left','Dec',units='deg');self.map.invertX(True)
@@ -300,6 +302,9 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         self.plot_title(self.map, 'Pointing footprint')
         self.map.setToolTip('Click a pointing to inspect its spectrum. Zoom for more markers.')
         self.region_button.setVisible(table)
+        self.gain_button.setVisible(stage == 'Apply calibration')
+        if stage != 'Apply calibration' and self.gain_dialog is not None:
+            self.gain_dialog.hide()
         self.baseline_zoom_button.setVisible(stage in ('Baseline', 'Apply calibration'))
         self.pol.setVisible(not table)
         self.pol.setEnabled(not footprint)
@@ -664,8 +669,27 @@ class Viewer(UsabilityMixin,QtWidgets.QMainWindow):
         title = ('Calibrated temperature · '+self.pol.currentText() if s=='Apply calibration'
                  else 'Smoothed Tsys' if reference else 'Baseline-subtracted spectrum')
         self.plot_title(self.bottom, title)
+        if s == 'Apply calibration':
+            self.update_gain()
         self.marker.setData([self.ra[self.state['index']]],[self.dec[self.state['index']]])
         if s=='Baseline' and self.state.get('fit_report',{}).get('at_search_boundary'):self.plot_title(self.top,self.top.titleLabel.text+' · period at limit')
+    def show_gain(self):
+        if self.stage.currentText() != 'Apply calibration' or self.data is None:
+            return
+        if 'gain_model' not in self.data:
+            self.error('Reload the preview with the updated worker to inspect gains')
+            return
+        if self.gain_dialog is None:
+            from fastfish.viewer.gain_plot import GainDialog
+            self.gain_dialog = GainDialog(self)
+        self.update_gain()
+        self.gain_dialog.show()
+        self.gain_dialog.raise_()
+
+    def update_gain(self):
+        if self.gain_dialog is not None and self.data is not None and 'gain_model' in self.data:
+            self.gain_dialog.set_data(self.data, self.pol.currentText(), self.state.get('selection_info', {}))
+
     def closeEvent(self,event):
         if self.workflow_dialog is not None and self.workflow_dialog.worker.isRunning():
             self.statusBar().showMessage('Wait for the current workflow request before closing.')

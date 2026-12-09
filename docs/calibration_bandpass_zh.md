@@ -114,3 +114,5 @@ $$G_{\mathrm{est}}(\nu) = \frac{D(\nu)}{T_{\mathrm{cal,ref}}(\nu)}$$
 - [HiFAST v1.4 的 sep 参数源码](https://gitlab.com/jingyj/hifast/-/blob/v1.4/hifast/sep.py)
 - [Perley–Butler 2017 通量模型](https://arxiv.org/abs/1609.05940)
 - [FAST Cygnus Loop 定标和验证](https://doi.org/10.1088/1674-4527/21/11/282)
+
+直接 CAL 增益的参数与输入格式见[谱线终端 CAL ON/OFF 直接增益定标](direct_cal_gain_zh.md)。

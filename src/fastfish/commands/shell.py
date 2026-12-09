@@ -243,13 +243,13 @@ class FishShell(cmd.Cmd):
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError:
-            if key in ('spectral_mode', 'coordinate_frame', 'tcal_path', 'tsys_root'):
+            if key in ('spectral_mode', 'coordinate_frame', 'tcal_path', 'tsys_root', 'gain_method', 'cal_gain_model'):
                 parsed = value.strip()
             else:
                 raise ValueError('Value must be JSON, e.g. 10, true, [-100,100]') from None
         if key in self.PROJECT_SETUP_KEYS:
             self._set_project_option(key, parsed)
-        elif key == 'remove_crafts_cal' or key in self._state()['params']:
+        elif key in ('remove_crafts_cal', 'gain_method', 'gain_sigma_mhz', 'cal_gain_model') or key in self._state()['params']:
             self._set({key: parsed})
         else:
             raise ValueError('Unknown setting: '+key+'. Use settings to list the keys')
@@ -259,7 +259,7 @@ class FishShell(cmd.Cmd):
         items = cfg.get('inputs') or ()
         if not items and selection.is_file():
             items = json.loads(selection.read_text())['items']
-        return calibration_info(cfg, items)
+        return calibration_info(dict(cfg, **state['params']), items)
 
     def do_settings(self,arg):
         """settings: show session settings, CAL reference source and SCI gain method."""
@@ -287,6 +287,26 @@ class FishShell(cmd.Cmd):
             if command.startswith('xy_map') and self._cfg().get('omit_gridding') and not is_teaching_example(s):continue
             print('  '+command+'\n  wait')
         print('Use status for progress and output paths. View → Plot ranges controls display only.')
+    def do_diagnostics(self, arg):
+        """diagnostics [--samples 8] [--output DIR]: export saved-product stage PDFs and a merged QA report."""
+        words=shlex.split(arg)
+        if words[:1] == ['merge']:
+            if len(words)<3: raise ValueError('diagnostics merge OUTPUT.pdf INPUT1.pdf [INPUT2.pdf ...]')
+            from fastfish.reporting.diagnostics import merge_pdfs
+            print(json.dumps(merge_pdfs(words[2:], words[1]),indent=2))
+            return
+        parser = Parser(prog='diagnostics', add_help=False)
+        parser.add_argument('--samples', type=int, default=8)
+        parser.add_argument('--output')
+        for stage in ('reference', 'calibration', 'baseline', 'resample', 'cube'):
+            parser.add_argument('--'+stage+'-root')
+        args = parser.parse_args(shlex.split(arg))
+        from datetime import datetime, timezone
+        from fastfish.reporting.diagnostics import export_report
+        output = args.output or str(Path(self._state()['root'])/'diagnostics'/datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ'))
+        roots = {stage: getattr(args, stage+'_root') for stage in ('reference', 'calibration', 'baseline', 'resample', 'cube') if getattr(args, stage+'_root')}
+        export_report(self.path, output, args.samples, roots)
+
     def do_tsyscal(self,arg):
         """tsyscal [N_CAL N_APPLY] | tsyscal run: inspect Tsys and its two smoothing windows, or generate references for all loaded spectra."""
         words=shlex.split(arg)

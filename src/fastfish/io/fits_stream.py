@@ -14,6 +14,26 @@ import numpy as np
 from astropy.io import fits
 
 
+def require_uncompressed_table(path):
+    """Reject compression before using physical byte offsets or mmap.
+
+    Astropy reports offsets into decompressed FITS data; those offsets cannot
+    index a compressed file. Check bytes as well as suffixes for renamed files.
+    The separate Astropy-based extracted-CAL reader remains unchanged.
+    """
+    path = Path(path)
+    with path.open('rb') as stream:
+        signature = stream.read(6)
+    compressed = path.suffix.lower() in ('.gz', '.bz2', '.xz', '.zip')
+    compressed |= signature.startswith((b'\x1f\x8b', b'BZh', b'\xfd7zXZ\x00', b'PK\x03\x04'))
+    if compressed:
+        raise ValueError(
+            'Streaming FITS reads require uncompressed input. Decompress a copy '
+            '(for gzip: gzip -dc INPUT.fits.gz > OUTPUT.fits), then load OUTPUT.fits. '
+            'The original file can be kept unchanged: ' + str(path)
+        )
+
+
 @contextmanager
 def fixed_table(path, extension=1, random_access=False, sequential_access=False):
     """Yield (numeric table view, HDU headers); views expire on context exit.
@@ -21,6 +41,7 @@ def fixed_table(path, extension=1, random_access=False, sequential_access=False)
     Logical columns remain raw FITS bytes and must not be interpreted through
     this helper. The pipeline uses only unscaled fixed-width numeric columns.
     """
+    require_uncompressed_table(path)
     if random_access and sequential_access:raise ValueError('Choose one FITS access hint')
     with fits.open(path,memmap=True) as h:
         hd=h[extension]
@@ -47,6 +68,7 @@ def spectral_metadata(path, read_times=False, time_reference='start'):
     UTOBS is preserved as raw metadata. For start-tagged data, shift by each
     row's EXPOSURE/2. Already midpoint-tagged data can opt out explicitly.
     """
+    require_uncompressed_table(path)
     if time_reference not in ('start','midpoint'):raise ValueError('Science time_reference must be start or midpoint')
     with fits.open(path,memmap=True) as h:
         hd=h[1];dtype=hd.columns.dtype;rowbytes=int(hd.header['NAXIS1'])

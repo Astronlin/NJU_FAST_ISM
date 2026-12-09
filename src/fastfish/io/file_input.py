@@ -1,6 +1,7 @@
 """Resolve native FITS inputs without loading science arrays."""
 from pathlib import Path
 import copy,glob,json
+from fastfish.io.fits_stream import require_uncompressed_table
 
 def native_name(value):
     name=str(value).lower()
@@ -20,6 +21,7 @@ def expand_inputs(words,base_dir=None):
         for match in matches:
             p=Path(match).resolve()
             if not p.is_file() or not native_name(p) or any(c in p.name for c in '*?['):raise ValueError('Expected a FITS file: '+str(p))
+            require_uncompressed_table(p)
             if p not in result:result.append(p)
     if not result:raise ValueError('Empty file list')
     return result

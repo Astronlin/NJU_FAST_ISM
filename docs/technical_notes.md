@@ -4,6 +4,8 @@ Use the [Chinese user guide](user_guide_zh.md) for the complete workflow, or the
 [real-data example](../examples/minimal_calibration/README.md) for a small first run.
 This reference explains units, models, viewer behavior and processing limits.
 
+For exact syntax, defaults and accepted values, use the [complete command reference](command_reference.md).
+
 ## Command names
 
 | In FISH (`fish>`) | Internal stage | Saved result |

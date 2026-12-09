@@ -1,6 +1,10 @@
 # FISH：AI 助手阅读入口 / FISH: entry point for AI assistants
 
-Updated: 2026-12-03
+中文：所有命令和参数请查[完整命令参考](docs/command_reference.md)，使用实际安装版本确认支持情况。
+
+English: Use the [complete command reference](docs/command_reference.md) for syntax, defaults and accepted values; check the installed version before using a new option.
+
+Updated: 2026-12-08
 
 中文用户指南 / Chinese user guide: https://github.com/Astronlin/NJU_FAST_ISM/blob/main/docs/user_guide_zh.md
 Languages: 中文 / English

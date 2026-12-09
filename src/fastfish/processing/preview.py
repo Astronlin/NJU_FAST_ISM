@@ -12,6 +12,7 @@ from fastfish.calibration.extracted import cal_subtraction_enabled, mean_cal_spe
 from fastfish.io.fits_stream import fixed_table
 # Retain these imports for callers of the former preview helpers.
 from fastfish.calibration.gain import calibrate, reconstruct_calibrated
+from fastfish.calibration.direct import gain_settings, gain_model
 from fastfish.processing.spectral import output_grid, resample
 from fastfish.rfi.detection import C
 from fastfish.baseline.broad import (
@@ -110,7 +111,7 @@ class PreviewDataset:
             raise ValueError('Insufficient extracted CAL context: maximum smoothing window is %d timestamps'%int(limit))
         ctx=self.files[file_id];size=self.cfg['chunk_rows'];sl=slice(chunk_id*size,(chunk_id+1)*size)
         t=ctx['coords']['mjd'][sl];f=self.frequency(file_id)
-        return self._cached(('reference',file_id,chunk_id,n_t,n_t_cal,remove_cal),
+        return self._cached(('reference',file_id,chunk_id,n_t,n_t_cal,remove_cal,*gain_settings(effective), gain_model(effective)),
                             lambda:read_reference(ctx,float(t.min()),float(t.max()),f,effective))
 
     def frequency(self,file_id):
@@ -129,7 +130,7 @@ class PreviewDataset:
         """Diagnostic band summaries; filtering still acts on each channel."""
         effective = dict(self.cfg, **params)
         key = ('reference_display', file_id, chunk_id, *reference_smoothing_rows(effective),
-               cal_subtraction_enabled(effective))
+               cal_subtraction_enabled(effective), *gain_settings(effective), gain_model(effective))
         def compute():
             pack=self.reference(file_id,chunk_id,params)
             return dict(reference_time=pack['mjd'],reference_raw=np.nanmedian(pack['raw'],axis=2),reference_smooth=np.nanmedian(pack['smoothed'],axis=2))
@@ -157,17 +158,22 @@ class PreviewDataset:
             raw=self.raw(file_id,chunk_id)
             scales=self.scales(file_id)[sl]
             result=calibrate(raw,f,ref,pack['frequency_ghz'],scales,self.priors[ctx['scan']],effective,
-                             mean_cal_K=mean_cal_spectrum(pack,f))
+                             mean_cal_K=mean_cal_spectrum(pack,f), diagnostics=True)
             result.update(raw_pol=raw,frequency_ghz=f,scales=scales,mjd=c['mjd'][sl])
             return result
-        return self._cached(('calibrated',file_id,chunk_id,n_t,n_t_cal,gpu,remove_cal),compute)
+        # The H I protection width also affects the RFI search feeding the gain.
+        # A changed width needs a fresh calibration, not just a new baseline.
+        gain_inputs = (float(effective.get('protect_kms', 250.)),
+                       int(effective.get('gain_degree', 3)), float(effective['rest_freq_ghz']))
+        return self._cached(('calibrated',file_id,chunk_id,n_t,n_t_cal,gpu,remove_cal,
+                             *gain_settings(effective), gain_model(effective), *gain_inputs),compute)
 
     def baseline_key(self, file_id, chunk_id, params):
         effective = dict(self.cfg, **params)
         exclusions = normalize_windows(effective.get('baseline_exclusions_kms', []))
         return (
             'baseline', file_id, chunk_id, *reference_smoothing_rows(effective),
-            bool(effective.get('gpu', False)), cal_subtraction_enabled(effective),
+            bool(effective.get('gpu', False)), cal_subtraction_enabled(effective), *gain_settings(effective), gain_model(effective),
             bool(params['baseline']), float(params['protect_kms']), float(params['local_fit_kms']),
             tuple(map(tuple, exclusions)), json.dumps(params.get('baseline_components'), sort_keys=True),
         )
