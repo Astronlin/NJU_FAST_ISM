@@ -305,7 +305,7 @@ RFI 目录提供搜索先验，只有观测中检出后才形成拟合排除区�
 | SCI 无法关联 CAL/遥测 | 扫描名、馈源、日期和时间覆盖。提取计划和 config.json |
 | 预览参数没变化 | 在 **Processing workflow** 点击 **Apply settings**，并确认打开的是当前会话 |
 | 基线拟合失败 | 当前日志、有效锚点数、保护区、RFI 和组件范围 |
-| GPU 错误或更慢 | 使用默认 CPU。参见 [GPU 指南](gpu.md) 的适用范围和测试证据 |
+| GPU 错误或更慢 | 使用默认 CPU。参见 [Technical Reference · GPU](technical_notes.md#optional-gpu--cuda-backend) 的适用范围和测试证据 |
 | 网格化验证失败 | 保留日志和结果，检查实际后端、覆盖及数值误差后决定修正 |
 
 继续阅读：[示例](../examples/minimal_calibration/README.md) ·
@@ -346,10 +346,39 @@ Jiang 等人的 Fig. 7 容易让人把水平的波束轴理解为机械零位。
 能消除大部分相对指向差异。这种近似保持各波束到 M01 的角距离。FISH 现默认使用完整舱姿态
 逐波束计算三维指向，球面近似保留作比较和旧遥测的备选。实际使用方式见[打开 SCI 并计算指向](#打开-sci-并计算指向)。
 
-直接 CAL 增益的参数与输入格式见[谱线终端 CAL ON/OFF 直接增益定标](direct_cal_gain_zh.md)。
+直接 CAL 增益的参数与输入格式见下方“直接 CAL 增益与频带残差自检”及 [Technical Reference](technical_notes.md#direct-cal-gain-and-bandpass-diagnostics)。
 
-处理结果可通过 `diagnostics --samples 8` 导出独立步骤 PDF 和合并 QA 文档；见 [诊断说明](diagnostic_reports_zh.md)。
+## 附：直接 CAL 增益与频带残差自检
 
-CAL 直接增益可用 `set cal_gain_model log_cubic` 选择最终对数三次曲线；默认 `interpolate`。此选项位于 Qt 的 Apply calibration → Final CAL gain curve，详见[直接 CAL 增益](direct_cal_gain_zh.md#最终-cal-增益曲线)。
+FISH 提供两种增益方法，选择取决于可用的定标数据与噪声注入方式（而非扫描模式）：
 
-定标输入现在明确区分参考温度（K）、直接增益（count/K）和配对 CAL（ON/OFF counts、Tcal K）。新参考文件保存单位、时间与轴顺序；旧格式按既有约定读取并记录推断。详见[定标输入接口](calibration_input_contract.md)。
+- `gain_method = sci_tsys_gain_transfer`（默认）：用科学计数与参考温度谱之比拟合对数多项式增益，适用于原有 extracted PSRFITS CAL 或外部 `Tsys.fits`。
+- `gain_method = cal_onoff_direct`：使用含配对 `CAL_INPUTS` 扩展的 `Tsys.fits`，按 `G = smooth(ON − OFF) / smooth(Tcal)` 与 `Ta = SCI_OFF / G` 定标（目前使用 CPU；`cal_gain_model` 默认为 `interpolate`，可选 `log_cubic` 拟合对数三次曲线并在 H I ±0.125 MHz 保持输入温标中位数）。
+
+```text
+set tsys_root references
+set gpu false
+set gain_method cal_onoff_direct
+set gain_sigma_mhz 0.0
+set cal_gain_model interpolate
+set n_t_cal 1
+set n_t_apply 1
+```
+
+> **频带与 ~1.1 MHz 残差提示**：不要仅因 `Tcal` 存在周期起伏就盲目平滑。应先对比实测差谱 `D = ON − OFF`、`Tcal` 与比值 `D / Tcal` 的振幅、相位及时间重复性；`gain_sigma_mhz`（高斯 σ，单位 MHz）平滑会同时衰减 1–2 MHz 尺度的真实增益结构，线外更平本身不证明绝对温标或弱线保真度。详细定量分析与点源验证见 [Technical Reference](technical_notes.md#direct-cal-gain-and-bandpass-diagnostics)。
+
+## 附：处理诊断与 QA PDF（`diagnostics`）
+
+安装绘图与 PDF 合并依赖（`python -m pip install -e '.[qt,qa]'`）后，可在 FISH 提示符或系统终端导出只读诊断报告（读取原始计数与已保存产物，不重新拟合）：
+
+```text
+# FISH 提示符
+diagnostics --samples 8
+
+# 或系统终端
+fish-diagnostics /path/to/run/fish_session.json --samples 8 --output /path/to/run/diagnostics/check01
+```
+
+输出目录需为空，包含 `00_run_overview.pdf` 至 `07_report_scope.pdf`、按顺序合并的 `diagnostic_report.pdf` 以及 `diagnostic_manifest.json`。如需仅合并已有 PDF，可运行 `diagnostics merge QA.pdf 00_run_overview.pdf 01_pointing.pdf ...`。
+
+定标输入在代码接口中明确区分参考温度（K）、直接增益（count/K）和配对 CAL（ON/OFF counts、Tcal K），旧格式仍按既有约定兼容读取；开发者接口细节见 [Developer Guide](../src/README.md)。

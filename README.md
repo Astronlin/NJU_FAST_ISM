@@ -47,12 +47,11 @@ Browse the full [Documentation Index](docs/README.md), or jump directly by role:
 
 ### For Users
 - **Start here:** [中文操作指南](docs/user_guide_zh.md) · [中文简明指南 (PDF)](docs/FISH_原始数据到立方体_中文简明指南.pdf) · [Online Quick Start](https://astronlin.github.io/tutorials/fish-calibration/)
-- **Command & parameter lookup:** [Complete Command Reference](docs/command_reference.md) · [Technical Reference](docs/technical_notes.md)
-- **Calibration & QA:** [Tcal Reference Guide](Tcal/README.md) · [Direct CAL & Gain Options (中文)](docs/direct_cal_gain_zh.md) · [Diagnostic Reports (中文)](docs/diagnostic_reports_zh.md)
-- **RFI & GPU:** [RFI Reference](docs/rfi_reference.md) · [GPU / CUDA Guide](docs/gpu.md)
+- **Command & parameter lookup:** [Complete Command Reference](docs/command_reference.md)
+- **Technical reference (calibration, bandpass, RFI, pointing, gridding, GPU):** [Technical Reference](docs/technical_notes.md) · [Tcal Reference Guide](Tcal/README.md)
 
 ### For Developers & AI Assistants
-- **Codebase & architecture:** [Developer Guide](src/README.md) · [Calibration Input Contract](docs/calibration_input_contract.md)
+- **Codebase & architecture:** [Developer Guide](src/README.md)
 - **AI assistant guide (中文 / English):** [let_agent_read.md](let_agent_read.md)
 
 ---

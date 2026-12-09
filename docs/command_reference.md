@@ -117,7 +117,7 @@ Both arguments are required. The output parent directory must exist. The input c
 | HDU 2 table | `MJD`, `CAL_ON`, `CAL_OFF`, `TCAL` |
 | Array order | `(time, 2, frequency)`, AA then BB |
 
-ON/OFF have matching count normalization and integration scale; OFF is matched to ON time. `TCAL` is kelvin, and `MJD` is UTC integration midpoint. The resulting Tsys reference also retains float64 `CAL_INPUTS` for direct CAL-gain calibration. Pair identification belongs to the acquisition adapter. See [CAL inputs and final gain curves](direct_cal_gain_zh.md).
+ON/OFF have matching count normalization and integration scale; OFF is matched to ON time. `TCAL` is kelvin, and `MJD` is UTC integration midpoint. The resulting Tsys reference also retains float64 `CAL_INPUTS` for direct CAL-gain calibration. Pair identification belongs to the acquisition adapter. See [Direct CAL gain and bandpass diagnostics](technical_notes.md#direct-cal-gain-and-bandpass-diagnostics).
 
 ### `fish-diagnostics`: export or merge diagnostic PDFs
 
@@ -137,7 +137,7 @@ fish-diagnostics merge OUTPUT.pdf INPUT.pdf [INPUT.pdf ...]
 | Each `--STAGE-root` | Resolve compatible saved stage | Explicit directory containing that stage's saved products |
 | `merge OUTPUT INPUT...` | Separate operation | Concatenate existing PDFs in the supplied order |
 
-Install the `qa` extra for this feature: `python -m pip install -e '.[qa]'`. Export reads saved products; missing stages appear as unavailable rather than launching a fit. Explicit stage roots are useful when inspecting historical runs. See [diagnostic reporting](diagnostic_reports_zh.md).
+Install the `qa` extra for this feature: `python -m pip install -e '.[qa]'`. Export reads saved products; missing stages appear as unavailable rather than launching a fit. Explicit stage roots are useful when inspecting historical runs. See [中文操作指南 · 诊断报告](user_guide_zh.md#附处理诊断与-qa-pdfdiagnostics).
 
 ### `fastfish`: configuration-driven batch engine
 
@@ -215,7 +215,7 @@ file in CONFIG.json [--selection FILE] [--run-root DIRECTORY]
 
 After `project DIRECTORY`, files/patterns resolve relative to that project. A project import writes metadata immediately; `go where` calculates pointings and references. It uses the full supported footprint. Configuration-based imports can reuse their prepared selection. Project-file imports use `go where` rather than `--selection`.
 
-Compressed SCI input is rejected early with a decompression instruction. For gzip, create an uncompressed copy using `gzip -dc INPUT.fits.gz > OUTPUT.fits`, then select `OUTPUT.fits`. This leaves the original gzip file intact. Extracted CAL gzip reading uses a separate supported path. See [the fix follow-up](consolidation_audit_20261208.md#9-fix-follow-up--2026-12-08).
+Compressed SCI input is rejected early with a decompression instruction. For gzip, create an uncompressed copy using `gzip -dc INPUT.fits.gz > OUTPUT.fits`, then select `OUTPUT.fits`. This leaves the original gzip file intact. Extracted CAL gzip reading uses a separate supported path.
 
 Without an explicit run root, project imports create a new directory under `fish_runs/file_subsets`; configuration imports follow their configured/default run root. Explicit subset-import roots must be empty. For a known run, use `restore`.
 
@@ -250,7 +250,7 @@ catalog CATALOG.json [--profile NAME]
 
 `settings` prints the session, effective processing parameters, calibration source/method and project settings. `set` changes one supported session or setup key; sections 4–7 identify where each key is accepted.
 
-`catalog` shows the current RFI catalogue. Loading `packaged` or a JSON file changes future preview/search inputs; `--profile NAME` selects a catalogue profile. Catalogue entries are search priors. Observed detections, rather than every listed frequency, supply fit exclusions. Scientific channels are retained. The [RFI reference](rfi_reference.md) specifies the JSON format.
+`catalog` shows the current RFI catalogue. Loading `packaged` or a JSON file changes future preview/search inputs; `--profile NAME` selects a catalogue profile. Catalogue entries are search priors. Observed detections, rather than every listed frequency, supply fit exclusions. Scientific channels are retained. The [Technical Reference](technical_notes.md#rfi-catalogue-and-observed-spectrum-detection) specifies the JSON format.
 
 ### Processing and preview commands
 
@@ -316,7 +316,7 @@ Time smoothing is measured in **rows of the reference series**, not SCI spectra 
 
 `cal_onoff_direct` requires `tsys_root` references with explicit `CAL_INPUTS`, selected CAL-OFF science rows, and `remove_crafts_cal=false`. An ordinary temperature-only Tsys file supports SCI/Tsys transfer.
 
-The optional log-cubic model is `G = exp(c0 + c1*x + c2*x² + c3*x³)`. It fits each time and AA/BB independently, using the existing H I ±700 km/s gain mask, observed RFI exclusions and at most four 4-MAD fitting iterations. At least six positive finite anchors spanning the science-band center are required. It preserves the input median `1/G` within ±0.125 MHz of rest H I. This normalization preserves the input scale, not an independent absolute calibration. Native SCI spectra are divided channel by channel; fitting the gain does not convolve them. See [the complete CAL-gain description](direct_cal_gain_zh.md).
+The optional log-cubic model is `G = exp(c0 + c1*x + c2*x² + c3*x³)`. It fits each time and AA/BB independently, using the existing H I ±700 km/s gain mask, observed RFI exclusions and at most four 4-MAD fitting iterations. At least six positive finite anchors spanning the science-band center are required. It preserves the input median `1/G` within ±0.125 MHz of rest H I. This normalization preserves the input scale, not an independent absolute calibration. Native SCI spectra are divided channel by channel; fitting the gain does not convolve them. See [Direct CAL gain and bandpass diagnostics](technical_notes.md#direct-cal-gain-and-bandpass-diagnostics).
 
 ### Baseline
 
@@ -580,4 +580,4 @@ For maintainers, update this reference alongside changes to:
 
 Related reading: [Chinese workflow](user_guide_zh.md) · [technical explanations](technical_notes.md) · [bilingual agent guide](../let_agent_read.md).
 
-Calibration input kinds, units/axes, FITS declarations and saved-reference compatibility are specified in the [calibration input contract](calibration_input_contract.md). No additional command-line switch is needed for the schema.
+Calibration input kinds, units/axes, FITS declarations and saved-reference compatibility are specified in the [Developer Guide](../src/README.md#calibration-input-boundary). No additional command-line switch is needed for the schema.

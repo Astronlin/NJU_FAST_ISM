@@ -185,7 +185,7 @@ catalog
 Catalogues use topocentric MHz and schema version 1. FISH validates and freezes
 them under the session's `fish_runs/rfi_catalogues/`. A new catalogue selects new
 configuration fingerprints for future previews and runs. Active jobs must finish
-before changing it. See [RFI catalogue](rfi_reference.md) for detection and
+before changing it. See [RFI catalogue and observed-spectrum detection](#rfi-catalogue-and-observed-spectrum-detection) for detection and
 historical reference details.
 
 ## Cube frame and footprint
@@ -226,13 +226,13 @@ On the same Sun17 spectrum on a test server, three-request median warm end-to-en
 
 ## Related guides
 
-Published RFI references: see [RFI catalogue](rfi_reference.md). The shared catalog now links the verified 5001-row CC0 FAST statistics, selected official site bands, epoch-qualified harmonic patterns and explicit IC443 comparisons. Published statistics remain advisory and include Galactic H I; no automatic masks or historical products are changed.
+Published RFI references: see [RFI catalogue and observed-spectrum detection](#rfi-catalogue-and-observed-spectrum-detection). The shared catalog now links the verified 5001-row CC0 FAST statistics, selected official site bands, epoch-qualified harmonic patterns and explicit IC443 comparisons. Published statistics remain advisory and include Galactic H I; no automatic masks or historical products are changed.
 
 ## Data extraction, examples and source changes
 
 - [CAL extraction](user_guide_zh.md#4-从原始-psrfits-提取-cal): raw PSRFITS to generated `org_cal`.
 - [Real-data example](../examples/minimal_calibration/README.md): calibration through a teaching cube made from one short beam track.
-- [GPU guide](gpu.md): backend switch, tested operations and numerical limitations.
+- [Optional GPU / CUDA backend](#optional-gpu--cuda-backend): backend switch, tested operations and numerical limitations.
 - [Developer guide](../src/README.md): module map, cache keys and stage fingerprints.
 
 The historical downstream comparison above preserves a specific reviewed Sun17
@@ -266,3 +266,41 @@ pointing setting, code and telemetry fingerprints. To recompute a previous obser
 start a new session and run `go where`.
 
 [FISH implementation](../src/fastfish/pointing/coordinates.py)
+
+---
+
+## Direct CAL gain and bandpass diagnostics
+
+FISH supports two gain methods selected by available calibration inputs and injection schedule (independent of scan pattern):
+
+| `gain_method` | Formula | Required input |
+| --- | --- | --- |
+| `sci_tsys_gain_transfer` (default) | Log-polynomial gain fit to `SCI / Tsys_ref` | Extracted PSRFITS CAL or external `Tsys.fits` |
+| `cal_onoff_direct` | `G = smooth(ON − OFF) / smooth(Tcal)`, then `Ta = SCI_OFF / G` | `Tsys.fits` with paired `CAL_INPUTS` extension (CPU only) |
+
+- **Explicit pairing (`PairedCalInput`):** An acquisition adapter (e.g. `fastfish.calibration.spectral_adapter` for alternating spectral-backend injections) identifies CAL states, excludes diode transitions/guards, matches OFF to ON times (`off_at_on_time`), normalizes integration scale, and writes `Tsys.fits` + float64 `CAL_INPUTS` (`CAL_DELTA`, `CAL_OFF`, `TCAL`) via `write_cal_reference(...)` or `fish-cal-reference`. Science inputs must contain only CAL-OFF rows.
+- **Frequency & time smoothing:** `gain_sigma_mhz` (Gaussian σ in MHz; default `0` disables smoothing) smooths `ON − OFF` and `Tcal` separately before division. `n_t_cal` smooths `ON − OFF` in time; `n_t_apply` smooths the derived gain in time.
+- **Final CAL gain curve (`cal_gain_model`):**
+  - `interpolate` (default): interpolates the smoothed CAL gain directly onto native science channels.
+  - `log_cubic`: fits `G = exp(c0 + c1·x + c2·x² + c3·x³)` per timestamp and polarization on H I/RFI-excluded positive anchors (up to four 4-MAD clipping iterations; requires ≥6 anchors on both sides of band center), preserving the median input `1/G` within ±0.125 MHz of H I rest frequency. Science spectra are never frequency-smoothed by this step.
+- **~1.1 MHz bandpass residuals (IC 443 findings):** Both measured `D = ON − OFF` and reference `Tcal` can carry ~1.09 MHz ripple whose amplitude and phase do not always match (occasionally nearly antiphase, e.g. M18 BB). Direct division can retain or amplify ~1.1 MHz residuals, while σ = 0.50 MHz Gaussian smoothing reduces off-line wing asymmetry but attenuates real 1–2 MHz gain structure (~0.7% transmission at 1 MHz, ~29% at 2 MHz). Independent 3C138/NVSS point-source checks confirmed both overestimation in unsmoothed diode ratios and weak (~0.13%) real bandpass structure. Do not smooth `Tcal` solely because it has ripples; compare `D`, `Tcal`, and `D / Tcal` first and test weak-line sensitivity.
+
+---
+
+## RFI catalogue and observed-spectrum detection
+
+FISH uses an advisory catalogue to decide **where to search** for interference; a frequency becomes a baseline exclusion only after a positive high-pass feature is detected in the observed spectrum (`max(0.15 K-equivalent, 6 × robust scatter)`).
+
+- **Select a catalogue:** `catalog packaged`, `catalog /path/to/rfi_catalog.json --profile NAME`, or **Workflow → RFI catalogue…** in Qt. Frequencies use topocentric MHz (`schema_version = 1`).
+- **Published priors:** Includes FAST ScienceDB V2 statistics (`fast_rfi_statistics_zhang2022.json`, 5001 bins at 0.1 MHz, ~300 h in Jul–Sep 2021, CC0) and empirical profiles in `src/fastfish/data/rfi_catalog.json`. High occupancy near 1420.5 MHz includes Galactic H I; detection and padding always respect the configured H I protection window.
+- **Display legend:** Red = detected RFI (excluded from baseline anchors, channels retained); Gray = protected H I; Purple = user-specified baseline-only exclusions. Zero detections means the detector found none, not proof of clean data.
+
+---
+
+## Optional GPU / CUDA backend
+
+GPU processing is **off by default** (`set gpu false`); the CPU NumPy/SciPy path works without PyTorch. Enable with `set gpu true` (or **GPU (CUDA)** in Qt) only on an NVIDIA CUDA data host when measured workload timings justify it.
+
+- **Accelerated stages:** Float64 batched gain fits/application (default transfer path only; `cal_onoff_direct` is CPU-only), float64 ordered baseline component fitting/subtraction, and spherical Gaussian gridding (1.5 arcmin FWHM, strict 3-sigma support, float64 accumulation). FITS I/O, reference construction, RFI decisions, sinusoidal period search, and independent CPU direct-grid validation remain on CPU.
+- **Resource & provenance rules:** Capped at one active GPU worker per device with a same-user device lock and `gpu_memory_fraction` allocator limit (default `0.5`, max `0.8`). Stage fingerprints separate CPU and GPU products; GPU cube headers record `GPU=true` and `COMPUTE=TORCH-CUDA-FP64`. No silent CPU fallback occurs on CUDA failure.
+- **Benchmark caveat:** Bounded IC 443 pilots showed speedups on gain application (~7.7×) and ordered baseline fit/application (~2.6×–6.9× per task), while gain fitting and gridding were faster on CPU in those samples. Always keep `--validate` enabled and verify with `python -m unittest discover -s tests -p test_gpu_backend.py -v`.

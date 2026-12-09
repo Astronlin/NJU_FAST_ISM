@@ -21,7 +21,7 @@ Read the module map, follow one spectrum through the execution flow, then use
 | `fastfish/io/` | FITS readers and observation-project discovery. |
 | `fastfish/diagnostics/` | Calibration/product diagnostics and the synthetic self-check. |
 | `fastfish/data/` | Shared RFI JSON references and the IERS FITS table. |
-| `fastfish/_compat/` | Aliases for the former flat module names; no scientific implementation. |
+| `fastfish/_compat.py` | Single-file meta-path shim for former flat module names; no scientific implementation. |
 
 The shell and viewers launch and inspect stages through `processing/jobs.py`.
 `processing/stages.py` runs each stage and saves its products. Batch and preview
@@ -277,7 +277,7 @@ The scheduler caps CUDA numerical stages at one worker, preserving host-memory
 admission. Keep the nonlinear period optimizer, masks, robust iteration counts,
 local application windows, kernel and output conventions consistent with CPU.
 Do not turn off independent CPU direct gridding validation when changing CUDA
-code. See [GPU guide](../docs/gpu.md) for the test evidence and hardware limitations.
+code. See [Technical reference](../docs/technical_notes.md#optional-gpu--cuda-backend) for GPU details and hardware limitations.
 
 
 ## Raw PSRFITS batch entry
@@ -299,14 +299,14 @@ maintained tests. Test age alone does not establish that a regression is obsolet
 
 `fastfish/calibration/direct.py`：显式配对的谱线 CAL ON/OFF 交换格式、直接增益、MHz 频率平滑和参考文件生成；默认增益转移路径仍在 `gain.py` / `extracted.py`。
 
-处理结果可通过 `diagnostics --samples 8` 导出独立步骤 PDF 和合并 QA 文档；见 `fastfish/reporting/diagnostics.py` 与 `docs/diagnostic_reports_zh.md`。
+处理结果可通过 `diagnostics --samples 8` 导出独立步骤 PDF 和合并 QA 文档；见 `fastfish/reporting/diagnostics.py` 与 `docs/user_guide_zh.md`。
 
 ### Final CAL gain curve
 
 `calibration/curve.py` fits the optional CAL-derived log-cubic gain after reference construction/time interpolation. `calibration/gain.py` chooses the curve and applies it to native science channels; it also reconstructs saved coefficients. `calibration/direct.py` owns `cal_gain_model` validation/defaults. Acquisition pairing and reference smoothing remain separate.
 
-For `gain_method=cal_onoff_direct`, choose `cal_gain_model=interpolate` (default) or `log_cubic` in the FISH shell or workflow GUI. The fit uses H I/RFI-excluded positive anchors and preserves the input median K/count conversion within +/-0.125 MHz of H I. It does not smooth science spectra. SCI/Tsys gain transfer is unchanged. Details: [CAL gain options](../docs/direct_cal_gain_zh.md).
+For `gain_method=cal_onoff_direct`, choose `cal_gain_model=interpolate` (default) or `log_cubic` in the FISH shell or workflow GUI. The fit uses H I/RFI-excluded positive anchors and preserves the input median K/count conversion within +/-0.125 MHz of H I. It does not smooth science spectra. SCI/Tsys gain transfer is unchanged. Details: [Technical reference](../docs/technical_notes.md#direct-cal-gain-and-bandpass-diagnostics).
 
 ### Calibration input boundary
 
-`calibration/inputs.py` defines `CalibrationSeries` (reference-temperature K versus gain count/K), `PairedCalInput`, axis/unit validation, FITS declarations and the compatibility boundary for old dictionaries/NPZ records. Reference arrays retain `(time, polarization, frequency)` and AA/BB; SCI arrays retain their existing order. New stage references persist explicit metadata without pickle. Numerical reference construction/application remains in the existing modules. See [the input contract](../docs/calibration_input_contract.md).
+`calibration/inputs.py` defines `CalibrationSeries` (`reference_temperature` in `K` vs. `gain_samples` in `count/K`), `PairedCalInput` (`pairing="off_at_on_time"`, `normalization="matched_integration_scale"`), axis/unit validation, FITS declarations (`CALSCHEM=1`, `CALKIND`, `CALAXIS`, `CALPOLS`, `CALTIME`, `CALFUNIT`, `CALPAIR`, `CALNORM`), and the compatibility boundary for old dictionaries/NPZ records. Reference arrays retain `(time, polarization, frequency)` and AA/BB; SCI arrays retain `(time, frequency, polarization)`. `calibration/spectral_adapter.py` adapts alternating spectral-backend FITS/arrays into validated `PairedCalInput` records and science-row receipts.

@@ -1,11 +1,10 @@
 """FAST Pulsar+Spectral calibration and imaging, step by step."""
-from pathlib import Path as _Path
-
 __version__ = "0.1.1"
 
-# Resolve former flat imports and python -m commands through small aliases.
+# Resolve former flat imports and python -m commands through a single shim.
 # Functional modules import the organized subpackages directly.
-__path__.append(str(_Path(__file__).with_name('_compat')))
+from ._compat import install_compat_aliases
+install_compat_aliases()
 
 # Runs before any pipeline submodule can convert UTC/TAI timestamps.
 from .pointing.time_tables import initialize_leap_seconds

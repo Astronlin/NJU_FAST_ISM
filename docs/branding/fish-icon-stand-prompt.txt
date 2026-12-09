@@ -1,2 +1,0 @@
-Method: built-in image_gen editing.
-Edit the reference logo: retain ONLY the original fish symbol with its radio-telescope support stand beneath it. Preserve that fish exactly: dark navy outline and tail, round eye, pale shaded interior, blue H I emission-line curve, and the crossed support legs. Remove all lettering (FISH and FAST Interstellar HI) completely. Center the isolated fish-and-stand symbol on a square canvas with balanced modest padding. Truly transparent background. Preserve the original visual style, colors and proportions. No new objects, no text.

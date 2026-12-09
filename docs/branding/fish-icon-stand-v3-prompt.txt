@@ -1,1 +1,0 @@
-Preserve the fish outline, crossed supports and spectral line. Use medium blue #176CB5, cyan #00A6E8, near-white interior #F4FAFF. Reduce shading and blur. No belly crescent, glow or shadow. Transparent background. For wordmark preserve exact lettering: FISH / FAST Interstellar HI.
